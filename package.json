@@ -5,7 +5,7 @@
   "scripts": {
     "build": "pnpm -r build",
     "dev": "pnpm --filter @postdrop/web dev",
-    "test": "vitest run"
+    "test": "vitest run && vitest run --config vitest.unit.config.ts"
   },
   "devDependencies": {
     "@types/node": "^20.17.0",
