@@ -8,6 +8,7 @@ import { z } from "zod";
 import { signIn } from "@/auth";
 import { connectDb } from "@/lib/db";
 import { requireUser } from "@/lib/auth-user";
+import { notifyNewRegistrationAfter } from "@/lib/registration-notify";
 import {
   createUserWithPassword,
   requestPasswordReset,
@@ -101,6 +102,7 @@ export async function signupAction(_prev: FormState, formData: FormData): Promis
     }
     throw err;
   }
+  notifyNewRegistrationAfter({ email: parsed.data.email, provider: "password" });
   revalidatePath("/login");
   redirect("/login?registered=1");
 }
