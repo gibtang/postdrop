@@ -226,6 +226,9 @@ export default function Home() {
             <Link href="/terms" className="transition hover:text-[#635bff]">
               Terms
             </Link>
+            <Link href="/changelog" className="transition hover:text-[#635bff]">
+              What’s new
+            </Link>
             <Link href="/login" className="transition hover:text-[#635bff]">
               Sign in
             </Link>
