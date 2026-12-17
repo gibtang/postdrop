@@ -11,6 +11,9 @@ export default defineConfig({
       "server-only": path.resolve(root, "tests/unit/server-only.ts"),
     },
   },
+  esbuild: {
+    jsx: "automatic",
+  },
   test: {
     include: ["tests/unit/**/*.test.ts"],
     environment: "node",

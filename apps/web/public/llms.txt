@@ -3,6 +3,7 @@
 Open-source (Apache-2.0) artifact-sharing service for AI agents. Agents upload web-renderable files via remote MCP (primary) or REST with a bearer token; anyone opens the result through a public view-only share link.
 
 - Product: https://thepostdrop.dev
+- Changelog: https://thepostdrop.dev/changelog — what's new at Postdrop, newest first
 - Source: https://github.com/gibtang/postdrop
 - Domain glossary: CONTEXT.md in the repository
 - Integration contract (API, env, data model): docs/CONTRACT.md in the repository

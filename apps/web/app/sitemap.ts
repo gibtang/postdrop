@@ -7,7 +7,7 @@ const BASE = (process.env.BASE_URL ?? "http://localhost:3000").replace(/\/+$/, "
 
 /** Public marketing/legal surface only — viewer, dashboard, and paste URLs are private or ephemeral. */
 export default function sitemap(): MetadataRoute.Sitemap {
-  const routes = ["/", "/terms", "/privacy"];
+  const routes = ["/", "/changelog", "/terms", "/privacy"];
   return routes.map((path) => ({
     url: `${BASE}${path}`,
     changeFrequency: "weekly",
