@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "dev.thepostdrop/postdrop",
+  "title": "Postdrop",
+  "description": "Upload web-renderable artifacts over MCP and share them via public postdrop.dev links.",
+  "websiteUrl": "https://thepostdrop.dev",
+  "repository": {
+    "url": "https://github.com/gibtang/postdrop",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://thepostdrop.dev/icon.svg",
+      "mime": "image/svg+xml"
+    }
+  ],
+  "version": "1.0.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://thepostdrop.dev/api/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {postdrop_api_token}",
+          "isRequired": true,
+          "isSecret": true,
+          "description": "Postdrop bearer token created in the dashboard."
+        }
+      ]
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "contactEmail": "admin@a2z-soft.co"
+    }
+  }
+}
