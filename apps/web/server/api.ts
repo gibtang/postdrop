@@ -1,21 +1,22 @@
 /**
- * Hono V1 API + stateless MCP for Postdrop.
+ * Hono API + stateless MCP for Postdrop.
  *
- * Slice 1 of the OpenNext → Hono port (plan: opennext-to-hono-migration-plans.md
- * → postdrop). Delegates to the *existing* Next route handlers, which contain
- * the entire incumbent HTTP contract (validation, error envelopes, headers,
- * Mongo updates, rate limits). NextResponse.json extends Response, so Hono
- * can return those responses directly — the framework swap changes routing
- * and the server, not the contract.
- *
- * Runtimes: Node (VPS primary) and Workers (retired fallback). Handlers use
- * web-standard Request/Response only. Dashboard stays on Next until slice 2.
+ * Native Hono routes and temporary delegates to the incumbent Next handlers
+ * share the existing Mongo/storage services and response contracts. The
+ * dashboard remains on Next while API routes move across in parity-tested
+ * slices; the Hono Node service is the VPS primary.
  */
 import { Hono } from "hono";
 
 import { requireToken } from "@/lib/token-auth";
 import { Artifact, ShareLink, User, type TokenDoc } from "@/lib/models";
-import { serializeArtifact, serializeShareLink } from "@/lib/api";
+import {
+  checkQuota,
+  checkUploadFormat,
+  createArtifactFromBytes,
+  serializeArtifact,
+  serializeShareLink,
+} from "@/lib/api";
 import { recordEvent } from "@/lib/events";
 import { checkRateLimit, CREATE_RATE_LIMIT_PER_MIN, LINK_READ_RATE_LIMIT_PER_MIN, LINK_WRITE_RATE_LIMIT_PER_MIN } from "@/lib/rate-limit";
 
@@ -31,7 +32,6 @@ type RouteModule = Record<string, unknown>;
 const handlers: Record<string, RouteModule> = {};
 const ready = Promise.all(
   [
-    "@/app/v1/artifacts/route",
     "@/app/v1/artifacts/[artifactId]/route",
     "@/app/v1/artifacts/[artifactId]/raw/route",
     "@/app/v1/artifacts/[artifactId]/share/route",
@@ -60,7 +60,6 @@ const H = (spec: string, method: string): ((req: Request, ctx?: unknown) => Prom
     return fn(rq, ctx);
   };
 };
-const ARTIFACTS_POST = H("@/app/v1/artifacts/route", "POST");
 const ARTIFACT_GET = H("@/app/v1/artifacts/[artifactId]/route", "GET");
 const ARTIFACT_PATCH = H("@/app/v1/artifacts/[artifactId]/route", "PATCH");
 const ARTIFACT_DELETE = H("@/app/v1/artifacts/[artifactId]/route", "DELETE");
@@ -180,7 +179,49 @@ api.get("/v1/artifacts", async (c) => {
 api.post("/v1/artifacts", async (c) => {
   const blocked = limitOr429(c, "create", CREATE_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  return ARTIFACTS_POST(c.req.raw);
+
+  const token = c.var.token!;
+  if (!checkRateLimit(`upload:${token.keyHash}`, CREATE_RATE_LIMIT_PER_MIN, 60_000)) {
+    return Response.json(
+      { error: { code: "TOO_MANY_REQUESTS", message: "Upload rate limit exceeded; retry later" } },
+      { status: 429 },
+    );
+  }
+
+  let form: FormData;
+  try {
+    form = await c.req.raw.formData();
+  } catch {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "Expected multipart/form-data with a file field" } },
+      { status: 400 },
+    );
+  }
+  const file = form.get("file");
+  if (!(file instanceof File)) {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "Missing file field" } },
+      { status: 400 },
+    );
+  }
+  const nameField = form.get("name");
+  const mergedName = typeof nameField === "string" && nameField !== "" ? nameField : undefined;
+
+  const format = checkUploadFormat(file.name, file.size);
+  if (!format.ok) {
+    return Response.json({ error: { code: format.code, message: format.message } }, { status: format.status });
+  }
+  const quota = await checkQuota(token.userId, file.size);
+  if (!quota.ok) {
+    return Response.json({ error: { code: quota.code, message: quota.message } }, { status: quota.status });
+  }
+
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const result = await createArtifactFromBytes(token.userId, bytes, file.name, {
+    storedFilename: mergedName,
+  });
+  if (!result.ok) return result.res;
+  return Response.json({ artifact: serializeArtifact(result.artifact) }, { status: 201 });
 });
 
 api.get("/v1/artifacts/:artifactId", async (c) => {

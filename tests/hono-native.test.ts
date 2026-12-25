@@ -1,7 +1,21 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { closeDb, collection, connectDb, info, RUN, seedUser } from "./helpers";
+import {
+  closeDb,
+  collection,
+  connectDb,
+  info,
+  PNG_BYTES,
+  RUN,
+  seedUser,
+  storageHasExactBytes,
+} from "./helpers";
 
 process.env.MONGODB_URI = info.mongoUri;
+process.env.STORAGE_DRIVER = "disk";
+process.env.DISK_STORAGE_PATH = info.storagePath;
+process.env.MAX_ARTIFACT_BYTES = String(info.maxArtifactBytes);
+process.env.QUOTA_BYTES = String(info.quotaBytes);
+process.env.BASE_URL = info.baseUrl;
 
 // The direct Hono app owns its Mongo client; set its test URI before loading it.
 const { default: api } = await import("../apps/web/server/api");
@@ -125,5 +139,25 @@ describe("native Hono artifact listing", () => {
     const invalid = await api.request("/v1/artifacts?cursor=invalid", { headers });
     expect(invalid.status).toBe(400);
     expect((await invalid.json()).error.code).toBe("BAD_REQUEST");
+  });
+});
+
+describe("native Hono artifact creation", () => {
+  test("stores uploaded bytes and preserves a UTF-8 display name", async () => {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(PNG_BYTES)], { type: "image/png" }), "résumé.png");
+    form.append("name", "Café → résumé");
+
+    const res = await api.request("/v1/artifacts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${user.key}` },
+      body: form,
+    });
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body.artifact.filename).toBe("Café → résumé");
+    expect(body.artifact.contentType).toBe("image/png");
+    expect(body.artifact.size).toBe(PNG_BYTES.length);
+    expect(await storageHasExactBytes(PNG_BYTES)).toBe(true);
   });
 });
