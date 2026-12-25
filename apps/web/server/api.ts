@@ -82,7 +82,6 @@ type Vars = { token?: TokenDoc; userId?: string };
 export const api = new Hono<{ Variables: Vars }>();
 
 api.use("/v1/*", authenticate);
-api.use("/api/mcp", authenticate);
 
 async function authenticate(
   c: {
