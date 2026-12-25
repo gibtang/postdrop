@@ -7,7 +7,7 @@
  * acceptance suite runs unchanged against the Hono API.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
 import path from "node:path";
@@ -15,9 +15,6 @@ import { fileURLToPath } from "node:url";
 import { MongoMemoryServer } from "mongodb-memory-server";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-// /tmp is a small tmpfs on the CI runner; mongod fasserts on quota. Use a
-// workspace-local directory for mongod + storage instead.
-const suiteTmp = path.join(repoRoot, ".suite-tmp");
 const PORT = 3111;
 const NEXT_INTERNAL_ORIGIN = "http://localhost:3011";
 export const BASE_URL = `http://localhost:${PORT}`;
@@ -49,10 +46,13 @@ async function waitForServer(url: string, proc: ChildProcess): Promise<void> {
 }
 
 export default async function setup(): Promise<Teardown> {
-  await mkdir(path.join(suiteTmp, "mongod"), { recursive: true });
-  const mongod = await MongoMemoryServer.create({ instance: { dbPath: path.join(suiteTmp, "mongod") } });
+  // Local hosts may quota /tmp (tmpfs fassert); CI runners proved fine with the
+  // default tmpdir. MMS_TMP_DIR lets a quotaed host redirect without forking CI.
+  const mongod = await MongoMemoryServer.create({
+    instance: process.env.MMS_DB_PATH ? { dbPath: process.env.MMS_DB_PATH } : {},
+  });
   const mongoUri = mongod.getUri("postdrop");
-  const storagePath = await mkdtemp(path.join(suiteTmp, "storage-"));
+  const storagePath = await mkdtemp(process.env.MMS_TMP_DIR ? path.join(process.env.MMS_TMP_DIR, "storage-") : path.join(tmpdir(), "postdrop-storage-hono-"));
   // `server-only` is a React Server Component guard that throws when imported
 // outside Next's server runtime. The Hono API is server-side by definition;
 // tsconfig.hono.json aliases the specifier to an empty shim for this runtime.
