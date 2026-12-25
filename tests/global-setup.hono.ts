@@ -7,8 +7,12 @@
  * acceptance suite runs unchanged against the Hono API.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+
+// /tmp is a small tmpfs on the CI runner; mongod fasserts on quota. Use a
+// workspace-local directory for mongod + storage instead.
+const suiteTmp = path.join(repoRoot, ".suite-tmp");
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MongoMemoryServer } from "mongodb-memory-server";
@@ -45,9 +49,10 @@ async function waitForServer(url: string, proc: ChildProcess): Promise<void> {
 }
 
 export default async function setup(): Promise<Teardown> {
-  const mongod = await MongoMemoryServer.create();
+  await mkdir(path.join(suiteTmp, "mongod"), { recursive: true });
+  const mongod = await MongoMemoryServer.create({ instance: { dbPath: path.join(suiteTmp, "mongod") } });
   const mongoUri = mongod.getUri("postdrop");
-  const storagePath = await mkdtemp(path.join(tmpdir(), "postdrop-storage-hono-"));
+  const storagePath = await mkdtemp(path.join(suiteTmp, "storage-"));
   // `server-only` is a React Server Component guard that throws when imported
 // outside Next's server runtime. The Hono API is server-side by definition;
 // tsconfig.hono.json aliases the specifier to an empty shim for this runtime.
