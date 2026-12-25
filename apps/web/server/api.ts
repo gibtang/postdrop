@@ -11,7 +11,7 @@ import { getToken } from "next-auth/jwt";
 
 import { requireToken } from "@/lib/token-auth";
 import { connectDb } from "@/lib/db";
-import { Artifact, ShareLink, User, type TokenDoc } from "@/lib/models";
+import { Artifact, ShareLink, Token, User, type TokenDoc } from "@/lib/models";
 import { c32hex } from "@/lib/ids";
 import {
   apiError,
@@ -29,7 +29,7 @@ import { recordEvent } from "@/lib/events";
 import { contentMatchesFormat, isRenderable, maxArtifactBytes, mimeForFilename } from "@/lib/formats";
 import { artifactKey, getStorage } from "@/lib/storage";
 import { checkRateLimit, CREATE_RATE_LIMIT_PER_MIN, LINK_READ_RATE_LIMIT_PER_MIN, LINK_WRITE_RATE_LIMIT_PER_MIN } from "@/lib/rate-limit";
-import { newId } from "@/lib/ids";
+import { newId, newToken } from "@/lib/ids";
 import { createPaste, fetchAndBurnPaste, MAX_CIPHERTEXT_BYTES, MAX_FILE_BYTES } from "@/lib/pastes";
 import { sha256Hex } from "@/lib/crypto";
 import { handleMcpPost } from "@/lib/mcp-server";
@@ -38,6 +38,16 @@ import { notifyErrorAfter } from "@/lib/error-notify";
 type Vars = { token?: TokenDoc; userId?: string };
 
 const UPLOAD_KEY_PATTERN = /^artifacts\/(art_[0-9a-f]{32})\/([A-Za-z0-9._-]{1,200})$/;
+function hasSameOrigin(request: Request): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return false;
+  try {
+    return new URL(origin).host === new URL(request.url).host;
+  } catch {
+    return false;
+  }
+}
+
 async function sessionUserId(request: Request): Promise<string | null> {
   const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET;
   if (!secret) throw new Error("AUTH_SECRET is required for session-authenticated Hono routes");
@@ -748,6 +758,89 @@ api.get("/api/artifacts/:artifactId/content", async (c) => {
       details: { path: new URL(req.url).pathname, method: req.method },
     });
     return apiError(500, "INTERNAL_ERROR");
+  }
+});
+
+// ---- session-authenticated dashboard token actions ----
+
+api.post("/api/dashboard/tokens", async (c) => {
+  const req = c.req.raw;
+  try {
+    if (!hasSameOrigin(req)) {
+      return Response.json({ ok: false, error: "Invalid request origin." }, { status: 403 });
+    }
+    const userId = await sessionUserId(req);
+    if (!userId) return Response.json({ ok: false, error: "You must be signed in." }, { status: 401 });
+
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return Response.json({ ok: false, error: "Token name is required." });
+    }
+    const name =
+      typeof body === "object" && body !== null && !Array.isArray(body) && "name" in body
+        ? body.name
+        : undefined;
+    if (typeof name !== "string" || name.trim() === "") {
+      return Response.json({ ok: false, error: "Token name is required." });
+    }
+
+    await connectDb();
+    const { token, tokenHash, tokenPrefix } = newToken();
+    const doc = await Token.create({
+      userId,
+      name: name.trim(),
+      keyHash: tokenHash,
+      keyPrefix: tokenPrefix,
+    });
+    recordEvent({ type: "token_created", userId, data: { tokenId: doc.tokenId } });
+    return Response.json({
+      ok: true,
+      created: {
+        tokenId: doc.tokenId,
+        name: doc.name,
+        keyPrefix: doc.keyPrefix,
+        createdAt: doc.createdAt.toISOString(),
+        token,
+      },
+    });
+  } catch (error) {
+    notifyErrorAfter({
+      error,
+      source: "api/dashboard/tokens",
+      status: 500,
+      details: { path: new URL(req.url).pathname, method: req.method },
+    });
+    return Response.json({ ok: false, error: "Token creation failed. Please try again." }, { status: 500 });
+  }
+});
+
+api.delete("/api/dashboard/tokens/:tokenId", async (c) => {
+  const req = c.req.raw;
+  try {
+    if (!hasSameOrigin(req)) {
+      return Response.json({ ok: false, error: "Invalid request origin." }, { status: 403 });
+    }
+    const userId = await sessionUserId(req);
+    if (!userId) return Response.json({ ok: false, error: "You must be signed in." }, { status: 401 });
+
+    await connectDb();
+    const doc = await Token.findOne({ tokenId: c.req.param("tokenId"), userId });
+    if (!doc) return Response.json({ ok: false, error: "Token not found." });
+    if (doc.revokedAt === null) {
+      doc.revokedAt = new Date();
+      await doc.save();
+    }
+    return Response.json({ ok: true, revoked: true });
+  } catch (error) {
+    notifyErrorAfter({
+      error,
+      source: "api/dashboard/tokens",
+      status: 500,
+      details: { path: new URL(req.url).pathname, method: req.method },
+    });
+    return Response.json({ ok: false, error: "Token revocation failed. Please try again." }, { status: 500 });
   }
 });
 

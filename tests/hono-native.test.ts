@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { encode } from "../apps/web/node_modules/next-auth/jwt.js";
-import { Artifact } from "../apps/web/lib/models";
+import { Artifact, Token } from "../apps/web/lib/models";
 import { getStorage } from "../apps/web/lib/storage";
 import {
   closeDb,
@@ -503,6 +503,72 @@ describe("native Hono session-authenticated artifact content", () => {
       headers: { cookie: foreignCookie },
     });
     expect(foreign.status).toBe(404);
+  });
+});
+
+describe("native Hono dashboard token actions", () => {
+  test("creates once-only secrets and revokes only for the owning session", async () => {
+    const cookieName = "authjs.session-token";
+    const sessionToken = await encode({
+      token: { sub: user.userId },
+      secret: process.env.AUTH_SECRET!,
+      salt: cookieName,
+    });
+    const cookie = `${cookieName}=${sessionToken}`;
+    const body = JSON.stringify({ name: "  dashboard agent  " });
+
+    const blocked = await api.request("https://postdrop.test/api/dashboard/tokens", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body,
+    });
+    expect(blocked.status).toBe(403);
+
+    const created = await api.request("https://postdrop.test/api/dashboard/tokens", {
+      method: "POST",
+      headers: {
+        cookie,
+        origin: "https://postdrop.test",
+        "content-type": "application/json",
+      },
+      body,
+    });
+    expect(created.status).toBe(200);
+    const result = await created.json();
+    expect(result.ok).toBe(true);
+    expect(result.created.name).toBe("dashboard agent");
+    expect(result.created.token).toMatch(/^pd_live_[0-9a-f]{64}$/);
+    expect(result.created.tokenId).toMatch(/^tok_[0-9a-f]{32}$/);
+
+    const foreignSession = await encode({
+      token: { sub: otherUser.userId },
+      secret: process.env.AUTH_SECRET!,
+      salt: cookieName,
+    });
+    const foreign = await api.request(
+      `https://postdrop.test/api/dashboard/tokens/${result.created.tokenId}`,
+      {
+        method: "DELETE",
+        headers: {
+          cookie: `${cookieName}=${foreignSession}`,
+          origin: "https://postdrop.test",
+        },
+      },
+    );
+    expect(foreign.status).toBe(200);
+    expect((await foreign.json()).error).toBe("Token not found.");
+
+    const revoked = await api.request(
+      `https://postdrop.test/api/dashboard/tokens/${result.created.tokenId}`,
+      {
+        method: "DELETE",
+        headers: { cookie, origin: "https://postdrop.test" },
+      },
+    );
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toEqual({ ok: true, revoked: true });
+    const stored = await Token.findOne({ tokenId: result.created.tokenId, userId: user.userId });
+    expect(stored?.revokedAt).toBeInstanceOf(Date);
   });
 });
 
