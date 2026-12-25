@@ -7,6 +7,7 @@
  * slices; the Hono Node service is the VPS primary.
  */
 import { Hono } from "hono";
+import { getToken } from "next-auth/jwt";
 
 import { requireToken } from "@/lib/token-auth";
 import { connectDb } from "@/lib/db";
@@ -37,6 +38,20 @@ import { notifyErrorAfter } from "@/lib/error-notify";
 type Vars = { token?: TokenDoc; userId?: string };
 
 const UPLOAD_KEY_PATTERN = /^artifacts\/(art_[0-9a-f]{32})\/([A-Za-z0-9._-]{1,200})$/;
+async function sessionUserId(request: Request): Promise<string | null> {
+  const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET;
+  if (!secret) throw new Error("AUTH_SECRET is required for session-authenticated Hono routes");
+
+  // Auth.js v5 uses one of these default cookie names depending on HTTPS.
+  // Pass only cookies: Next's auth() does not treat Authorization as a session.
+  const req = {
+    headers: new Headers({ cookie: request.headers.get("cookie") ?? "" }),
+  };
+  const token =
+    (await getToken({ req, secret, secureCookie: true })) ??
+    (await getToken({ req, secret, secureCookie: false }));
+  return typeof token?.sub === "string" ? token.sub : null;
+}
 const PASTE_WINDOW_MS = 10 * 60 * 1000;
 const PASTE_WINDOW_LIMIT = 10;
 const recentPasteCreates = new Map<string, number[]>();
@@ -644,29 +659,14 @@ api.get("/v1/me", async (c) => {
   });
 });
 
-// ---- public raw viewer delivery ----
-
-api.get("/a/:token/raw", async (c) => {
-  await connectDb();
-  const link = await ShareLink.findOne({ linkToken: c.req.param("token") });
-  if (!link || !isShareLinkLive(link)) {
-    return Response.json(
-      { error: { code: "NOT_FOUND", message: "This link does not exist or is no longer available" } },
-      { status: 404 },
-    );
-  }
-  const artifact = await Artifact.findOne({ artifactId: link.artifactId });
-  if (!artifact) {
-    return Response.json(
-      { error: { code: "NOT_FOUND", message: "This link does not exist or is no longer available" } },
-      { status: 404 },
-    );
-  }
-
-  const disposition = new URL(c.req.raw.url).searchParams.get("dl") === "1" ? "attachment" : "inline";
+async function artifactContentResponse(
+  request: Request,
+  artifact: { storageKey: string; contentType: string; filename: string; size: number },
+): Promise<Response> {
+  const disposition = new URL(request.url).searchParams.get("dl") === "1" ? "attachment" : "inline";
   const headers = shareHeaders(artifact.contentType, artifact.filename, disposition);
   const size = artifact.size;
-  const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(c.req.raw.headers.get("range") ?? "");
+  const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
   if (rangeMatch && (rangeMatch[1] !== "" || rangeMatch[2] !== "")) {
     let start = rangeMatch[1] === "" ? null : Number.parseInt(rangeMatch[1], 10);
     let end = rangeMatch[2] === "" ? null : Number.parseInt(rangeMatch[2], 10);
@@ -700,6 +700,55 @@ api.get("/a/:token/raw", async (c) => {
   const stream = await getStorage().getStream(artifact.storageKey);
   headers.set("Content-Length", String(size));
   return new Response(stream, { headers });
+}
+
+// ---- public raw viewer delivery ----
+
+api.get("/a/:token/raw", async (c) => {
+  await connectDb();
+  const link = await ShareLink.findOne({ linkToken: c.req.param("token") });
+  if (!link || !isShareLinkLive(link)) {
+    return Response.json(
+      { error: { code: "NOT_FOUND", message: "This link does not exist or is no longer available" } },
+      { status: 404 },
+    );
+  }
+  const artifact = await Artifact.findOne({ artifactId: link.artifactId });
+  if (!artifact) {
+    return Response.json(
+      { error: { code: "NOT_FOUND", message: "This link does not exist or is no longer available" } },
+      { status: 404 },
+    );
+  }
+
+  return artifactContentResponse(c.req.raw, artifact);
+});
+
+// ---- session-authenticated private artifact content ----
+
+api.get("/api/artifacts/:artifactId/content", async (c) => {
+  const req = c.req.raw;
+  try {
+    const userId = await sessionUserId(req);
+    if (!userId) return new Response("Unauthorized", { status: 401 });
+
+    await connectDb();
+    const artifact = await Artifact.findOne({
+      artifactId: c.req.param("artifactId"),
+      userId,
+    });
+    if (!artifact) return new Response("Not found", { status: 404 });
+
+    return artifactContentResponse(req, artifact);
+  } catch (error) {
+    notifyErrorAfter({
+      error,
+      source: "api/artifacts/[artifactId]/content",
+      status: 500,
+      details: { path: new URL(req.url).pathname, method: req.method },
+    });
+    return apiError(500, "INTERNAL_ERROR");
+  }
 });
 
 // ---- one-time paste API ----

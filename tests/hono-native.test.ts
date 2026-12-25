@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { encode } from "../apps/web/node_modules/next-auth/jwt.js";
 import { Artifact } from "../apps/web/lib/models";
 import { getStorage } from "../apps/web/lib/storage";
 import {
@@ -17,6 +18,7 @@ process.env.DISK_STORAGE_PATH = info.storagePath;
 process.env.MAX_ARTIFACT_BYTES = String(info.maxArtifactBytes);
 process.env.QUOTA_BYTES = String(info.quotaBytes);
 process.env.BASE_URL = info.baseUrl;
+process.env.AUTH_SECRET = "hono-native-session-test-secret";
 
 // The direct Hono app owns its Mongo client; set its test URI before loading it.
 const { default: api } = await import("../apps/web/server/api");
@@ -433,6 +435,77 @@ describe("native Hono public raw delivery", () => {
     expect(missing.status).toBe(404);
   });
 });
+describe("native Hono session-authenticated artifact content", () => {
+  test("preserves cookie auth, owner scoping, bytes, and download disposition", async () => {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([new Uint8Array(PNG_BYTES)], { type: "image/png" }),
+      "session résumé.png",
+    );
+    const created = await api.request("/v1/artifacts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${user.key}` },
+      body: form,
+    });
+    expect(created.status).toBe(201);
+    const { artifactId } = (await created.json()).artifact;
+
+    const unauthenticated = await api.request(`/api/artifacts/${artifactId}/content`);
+    expect(unauthenticated.status).toBe(401);
+
+    async function sessionCookie(userId: string, name: string): Promise<string> {
+      const value = await encode({
+        token: { sub: userId },
+        secret: process.env.AUTH_SECRET!,
+        salt: name,
+      });
+      return `${name}=${value}`;
+    }
+
+    const session = await sessionCookie(user.userId, "authjs.session-token");
+    const bearerOnly = await api.request(`/api/artifacts/${artifactId}/content`, {
+      headers: { authorization: `Bearer ${session.slice("authjs.session-token=".length)}` },
+    });
+    expect(bearerOnly.status).toBe(401);
+
+    for (const cookieName of ["authjs.session-token", "__Secure-authjs.session-token"]) {
+      const cookie = await sessionCookie(user.userId, cookieName);
+      const response = await api.request(`/api/artifacts/${artifactId}/content`, {
+        headers: { cookie },
+      });
+      expect(response.status).toBe(200);
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(PNG_BYTES);
+    }
+
+    const range = await api.request(`/api/artifacts/${artifactId}/content`, {
+      headers: { cookie: session, range: "bytes=1-3" },
+    });
+    expect(range.status).toBe(206);
+    expect(range.headers.get("content-range")).toBe(`bytes 1-3/${PNG_BYTES.length}`);
+    expect(Buffer.from(await range.arrayBuffer())).toEqual(PNG_BYTES.subarray(1, 4));
+
+    const unsatisfiable = await api.request(`/api/artifacts/${artifactId}/content`, {
+      headers: { cookie: session, range: "bytes=999-" },
+    });
+    expect(unsatisfiable.status).toBe(416);
+    expect(unsatisfiable.headers.get("content-range")).toBe(`bytes */${PNG_BYTES.length}`);
+
+    const download = await api.request(`/api/artifacts/${artifactId}/content?dl=1`, {
+      headers: { cookie: session },
+    });
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-disposition")).toContain("attachment");
+    expect(download.headers.get("content-disposition")).toContain("session%20r%C3%A9sum%C3%A9.png");
+
+    const foreignCookie = await sessionCookie(otherUser.userId, "authjs.session-token");
+    const foreign = await api.request(`/api/artifacts/${artifactId}/content`, {
+      headers: { cookie: foreignCookie },
+    });
+    expect(foreign.status).toBe(404);
+  });
+});
+
 describe("native Hono one-time paste", () => {
   test("concurrent reads burn the ciphertext exactly once", async () => {
     const ciphertext = Buffer.from("sensitive text").toString("base64");
