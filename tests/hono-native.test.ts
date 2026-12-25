@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { Artifact } from "../apps/web/lib/models";
+import { getStorage } from "../apps/web/lib/storage";
 import {
   closeDb,
   collection,
@@ -7,7 +9,6 @@ import {
   PNG_BYTES,
   RUN,
   seedUser,
-  storageHasExactBytes,
 } from "./helpers";
 
 process.env.MONGODB_URI = info.mongoUri;
@@ -158,6 +159,11 @@ describe("native Hono artifact creation", () => {
     expect(body.artifact.filename).toBe("Café → résumé");
     expect(body.artifact.contentType).toBe("image/png");
     expect(body.artifact.size).toBe(PNG_BYTES.length);
-    expect(await storageHasExactBytes(PNG_BYTES)).toBe(true);
+    const storedArtifact = await Artifact.findOne({ artifactId: body.artifact.artifactId });
+    expect(storedArtifact).not.toBeNull();
+    const storedBytes = Buffer.from(
+      await new Response(await getStorage().getStream(storedArtifact!.storageKey)).arrayBuffer(),
+    );
+    expect(storedBytes).toEqual(PNG_BYTES);
   });
 });
