@@ -14,7 +14,9 @@
 import { Hono } from "hono";
 
 import { requireToken } from "@/lib/token-auth";
-import { User, type TokenDoc } from "@/lib/models";
+import { ShareLink, User, type TokenDoc } from "@/lib/models";
+import { serializeShareLink } from "@/lib/api";
+import { recordEvent } from "@/lib/events";
 import { checkRateLimit, CREATE_RATE_LIMIT_PER_MIN, LINK_READ_RATE_LIMIT_PER_MIN, LINK_WRITE_RATE_LIMIT_PER_MIN } from "@/lib/rate-limit";
 
 // Next route handlers: imported verbatim, executed as plain functions.
@@ -33,8 +35,6 @@ const ready = Promise.all(
     "@/app/v1/artifacts/[artifactId]/route",
     "@/app/v1/artifacts/[artifactId]/raw/route",
     "@/app/v1/artifacts/[artifactId]/share/route",
-    "@/app/v1/share/route",
-    "@/app/v1/share/[linkId]/route",
     "@/app/v1/uploads/presign/route",
     "@/app/v1/uploads/complete/route",
     "@/app/api/mcp/route",
@@ -67,8 +67,6 @@ const ARTIFACT_PATCH = H("@/app/v1/artifacts/[artifactId]/route", "PATCH");
 const ARTIFACT_DELETE = H("@/app/v1/artifacts/[artifactId]/route", "DELETE");
 const ARTIFACT_SHARE_POST = H("@/app/v1/artifacts/[artifactId]/share/route", "POST");
 const ARTIFACT_RAW_GET = H("@/app/v1/artifacts/[artifactId]/raw/route", "GET");
-const SHARE_LIST_GET = H("@/app/v1/share/route", "GET");
-const SHARE_DELETE = H("@/app/v1/share/[linkId]/route", "DELETE");
 const UPLOADS_PRESIGN_POST = H("@/app/v1/uploads/presign/route", "POST");
 const UPLOADS_COMPLETE_POST = H("@/app/v1/uploads/complete/route", "POST");
 const MCP_POST = H("@/app/api/mcp/route", "POST");
@@ -169,14 +167,27 @@ api.get("/v1/artifacts/:artifactId/raw", async (c) => {
 api.get("/v1/share", async (c) => {
   const blocked = limitOr429(c, "read", LINK_READ_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  return SHARE_LIST_GET(c.req.raw);
+  const links = await ShareLink.find({ userId: c.var.token!.userId }).sort({ createdAt: -1 });
+  return Response.json({ items: links.map(serializeShareLink) });
 });
 
 api.delete("/v1/share/:linkId", async (c) => {
   const blocked = limitOr429(c, "write", LINK_WRITE_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  const ctx: RouteCtx<"linkId"> = { params: Promise.resolve({ linkId: c.req.param("linkId") }) };
-  return SHARE_DELETE(c.req.raw, ctx);
+  const userId = c.var.token!.userId;
+  const link = await ShareLink.findOne({ linkId: c.req.param("linkId"), userId });
+  if (!link) {
+    return Response.json(
+      { error: { code: "NOT_FOUND", message: "Share link not found" } },
+      { status: 404 },
+    );
+  }
+  if (link.revokedAt === null) {
+    link.revokedAt = new Date();
+    await link.save();
+    recordEvent({ type: "share_revoked", userId, data: { linkId: link.linkId } });
+  }
+  return new Response(null, { status: 204 });
 });
 
 // ---- uploads (presigned B2 flow) ----
