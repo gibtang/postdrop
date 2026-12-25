@@ -24,6 +24,7 @@ COPY apps/web/package.json apps/web/
 RUN pnpm install --frozen-lockfile --filter @postdrop/web --prod
 COPY --from=build /app/apps/web/node_modules ./apps/web/node_modules
 COPY apps/web/server ./apps/web/server
+COPY apps/web/tsconfig.json ./apps/web/tsconfig.json
 COPY tests/shims/server-only.ts ./tests/shims/server-only.ts
 COPY apps/web/app ./apps/web/app
 COPY apps/web/lib ./apps/web/lib
