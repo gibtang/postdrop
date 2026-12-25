@@ -15,14 +15,17 @@ import {
   checkQuota,
   checkUploadFormat,
   createArtifactFromBytes,
+  readStoredHead,
   serializeArtifact,
   serializeShareLink,
   shareHeaders,
   toWebStream,
 } from "@/lib/api";
 import { recordEvent } from "@/lib/events";
-import { getStorage } from "@/lib/storage";
+import { contentMatchesFormat, isRenderable, maxArtifactBytes, mimeForFilename } from "@/lib/formats";
+import { artifactKey, getStorage } from "@/lib/storage";
 import { checkRateLimit, CREATE_RATE_LIMIT_PER_MIN, LINK_READ_RATE_LIMIT_PER_MIN, LINK_WRITE_RATE_LIMIT_PER_MIN } from "@/lib/rate-limit";
+import { newId } from "@/lib/ids";
 
 // Next route handlers: imported verbatim, executed as plain functions.
 // Handlers only use web-standard Request APIs (url/json/text/formData), and
@@ -36,8 +39,6 @@ type RouteModule = Record<string, unknown>;
 const handlers: Record<string, RouteModule> = {};
 const ready = Promise.all(
   [
-    "@/app/v1/uploads/presign/route",
-    "@/app/v1/uploads/complete/route",
     "@/app/api/mcp/route",
     "@/app/a/[token]/raw/route",
   ].map(async (spec) => {
@@ -61,8 +62,6 @@ const H = (spec: string, method: string): ((req: Request, ctx?: unknown) => Prom
     return fn(rq, ctx);
   };
 };
-const UPLOADS_PRESIGN_POST = H("@/app/v1/uploads/presign/route", "POST");
-const UPLOADS_COMPLETE_POST = H("@/app/v1/uploads/complete/route", "POST");
 const MCP_POST = H("@/app/api/mcp/route", "POST");
 const MCP_GET = H("@/app/api/mcp/route", "GET");
 const MCP_DELETE = H("@/app/api/mcp/route", "DELETE");
@@ -70,6 +69,8 @@ const A_RAW_GET = H("@/app/a/[token]/raw/route", "GET");
 
 type RouteCtx<P extends string> = { params: Promise<{ [K in P]: string }> };
 type Vars = { token?: TokenDoc; userId?: string };
+
+const UPLOAD_KEY_PATTERN = /^artifacts\/(art_[0-9a-f]{32})\/([A-Za-z0-9._-]{1,200})$/;
 
 export const api = new Hono<{ Variables: Vars }>();
 
@@ -431,13 +432,187 @@ api.delete("/v1/share/:linkId", async (c) => {
 api.post("/v1/uploads/presign", async (c) => {
   const blocked = limitOr429(c, "create", CREATE_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  return UPLOADS_PRESIGN_POST(c.req.raw);
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "Request body must be JSON" } },
+      { status: 400 },
+    );
+  }
+  if (typeof body !== "object" || body === null) {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "filename is required" } },
+      { status: 400 },
+    );
+  }
+  const filename = "filename" in body ? body.filename : undefined;
+  const contentType = "contentType" in body ? body.contentType : undefined;
+  const size = "size" in body ? body.size : undefined;
+  if (typeof filename !== "string" || filename === "") {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "filename is required" } },
+      { status: 400 },
+    );
+  }
+  if (typeof contentType !== "string" || !isRenderable(contentType)) {
+    return Response.json(
+      {
+        error: {
+          code: "UNSUPPORTED_FORMAT",
+          message: `contentType "${String(contentType)}" is not renderable`,
+        },
+      },
+      { status: 422 },
+    );
+  }
+  if (typeof size !== "number") {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "size must be a number" } },
+      { status: 400 },
+    );
+  }
+  const format = checkUploadFormat(filename, size);
+  if (!format.ok) {
+    return Response.json(
+      { error: { code: format.code, message: format.message } },
+      { status: format.status },
+    );
+  }
+  const token = c.var.token!;
+  const quota = await checkQuota(token.userId, size);
+  if (!quota.ok) {
+    return Response.json(
+      { error: { code: quota.code, message: quota.message } },
+      { status: quota.status },
+    );
+  }
+
+  const artifactId = newId("art_");
+  const key = artifactKey(artifactId, filename);
+  try {
+    const uploadUrl = (await getStorage().presignPut(key, contentType)).url;
+    return Response.json({ uploadUrl, key, contentType }, { status: 201 });
+  } catch (err: unknown) {
+    console.error(
+      "presign: storage driver rejected presignPut:",
+      err instanceof Error ? err.message : err,
+    );
+    return Response.json(
+      {
+        error: {
+          code: "PRESIGN_UNAVAILABLE",
+          message: "Direct upload is not available on this storage driver",
+        },
+      },
+      { status: 501 },
+    );
+  }
 });
 
 api.post("/v1/uploads/complete", async (c) => {
   const blocked = limitOr429(c, "create", CREATE_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  return UPLOADS_COMPLETE_POST(c.req.raw);
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "Request body must be JSON" } },
+      { status: 400 },
+    );
+  }
+  if (typeof body !== "object" || body === null) {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "key and filename are required" } },
+      { status: 400 },
+    );
+  }
+  const key = "key" in body ? body.key : undefined;
+  const filename = "filename" in body ? body.filename : undefined;
+  if (typeof key !== "string" || typeof filename !== "string" || filename === "") {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "key and filename are required" } },
+      { status: 400 },
+    );
+  }
+  const match = UPLOAD_KEY_PATTERN.exec(key);
+  if (!match) {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "Invalid upload key" } },
+      { status: 400 },
+    );
+  }
+  const contentType = mimeForFilename(filename);
+  if (contentType === null) {
+    return Response.json(
+      {
+        error: {
+          code: "UNSUPPORTED_FORMAT",
+          message: `Unsupported file extension for "${filename}". Use a renderable format.`,
+        },
+      },
+      { status: 422 },
+    );
+  }
+
+  const head = await getStorage().head(key);
+  if (!head) {
+    return Response.json(
+      { error: { code: "KEY_NOT_UPLOADED", message: "No object exists at this key yet" } },
+      { status: 400 },
+    );
+  }
+  const max = maxArtifactBytes();
+  if (head.size > max) {
+    return Response.json(
+      { error: { code: "FILE_TOO_LARGE", message: `Uploaded object is ${head.size} bytes; the limit is ${max}` } },
+      { status: 413 },
+    );
+  }
+  const token = c.var.token!;
+  const quota = await checkQuota(token.userId, head.size);
+  if (!quota.ok) {
+    return Response.json(
+      { error: { code: quota.code, message: quota.message } },
+      { status: quota.status },
+    );
+  }
+  const contentMatch = contentMatchesFormat(await readStoredHead(key, 64), contentType);
+  if (contentMatch === false) {
+    const extension = filename.slice(filename.lastIndexOf(".") + 1) || "file";
+    return Response.json(
+      {
+        error: {
+          code: "UNSUPPORTED_FORMAT",
+          message: `Uploaded content does not look like a valid ${extension} file.`,
+        },
+      },
+      { status: 422 },
+    );
+  }
+
+  const artifactId = match[1];
+  const now = new Date();
+  const artifact = await Artifact.create({
+    artifactId,
+    userId: token.userId,
+    filename,
+    contentType,
+    size: head.size,
+    storageKey: key,
+    createdAt: now,
+    updatedAt: now,
+  });
+  recordEvent({
+    type: "artifact_uploaded",
+    userId: token.userId,
+    data: { artifactId, filename, size: head.size, via: "presign" },
+  });
+  return Response.json({ artifact: serializeArtifact(artifact) }, { status: 201 });
 });
 
 // ---- me ----

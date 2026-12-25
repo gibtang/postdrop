@@ -316,3 +316,74 @@ describe("native Hono artifact creation", () => {
     expect(foreign.status).toBe(404);
   });
 });
+
+describe("native Hono presigned upload routes", () => {
+  test("presign preserves disk-driver unavailability and auth responses", async () => {
+    const body = JSON.stringify({
+      filename: "preview.png",
+      contentType: "image/png",
+      size: PNG_BYTES.length,
+    });
+    const unavailable = await api.request("/v1/uploads/presign", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${user.key}`,
+        "content-type": "application/json",
+      },
+      body,
+    });
+    expect(unavailable.status).toBe(501);
+    expect((await unavailable.json()).error.code).toBe("PRESIGN_UNAVAILABLE");
+
+    const unauthenticated = await api.request("/v1/uploads/presign", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    expect(unauthenticated.status).toBe(401);
+  });
+
+  test("completes only uploaded, format-matching objects", async () => {
+    const artifactId = `art_${"a".repeat(32)}`;
+    const key = `artifacts/${artifactId}/upload.png`;
+    await getStorage().putStream(
+      key,
+      new Blob([new Uint8Array(PNG_BYTES)]).stream(),
+      { contentType: "image/png", contentLength: PNG_BYTES.length },
+    );
+
+    const complete = (uploadKey: string, filename: string) =>
+      api.request("/v1/uploads/complete", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${user.key}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ key: uploadKey, filename }),
+      });
+
+    const missing = await complete(`artifacts/art_${"c".repeat(32)}/missing.png`, "missing.png");
+    expect(missing.status).toBe(400);
+    expect((await missing.json()).error.code).toBe("KEY_NOT_UPLOADED");
+
+    const created = await complete(key, "résumé.png");
+    expect(created.status).toBe(201);
+    const body = (await created.json()).artifact;
+    expect(body.artifactId).toBe(artifactId);
+    expect(body.filename).toBe("résumé.png");
+    expect(body.contentType).toBe("image/png");
+    expect(body.size).toBe(PNG_BYTES.length);
+
+    const invalidId = `art_${"b".repeat(32)}`;
+    const invalidKey = `artifacts/${invalidId}/not-a-png.png`;
+    const invalidBytes = Buffer.from("not a PNG");
+    await getStorage().putStream(
+      invalidKey,
+      new Blob([new Uint8Array(invalidBytes)]).stream(),
+      { contentType: "image/png", contentLength: invalidBytes.length },
+    );
+    const rejected = await complete(invalidKey, "broken.png");
+    expect(rejected.status).toBe(422);
+    expect((await rejected.json()).error.code).toBe("UNSUPPORTED_FORMAT");
+  });
+});
