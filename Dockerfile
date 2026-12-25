@@ -29,7 +29,7 @@ COPY apps/web/lib ./apps/web/lib
 COPY apps/web/auth.ts apps/web/auth.config.ts ./apps/web/
 ENV NODE_ENV=production
 EXPOSE 3112
-CMD ["node", "--import", "tsx", "apps/web/server/main.ts"]
+CMD ["apps/web/node_modules/.bin/tsx", "apps/web/server/main.ts"]
 
 FROM node:20-alpine
 WORKDIR /app
