@@ -16,8 +16,9 @@ import {
   checkUploadFormat,
   createArtifactFromBytes,
   serializeArtifact,
-  toWebStream,
   serializeShareLink,
+  shareHeaders,
+  toWebStream,
 } from "@/lib/api";
 import { recordEvent } from "@/lib/events";
 import { getStorage } from "@/lib/storage";
@@ -35,7 +36,6 @@ type RouteModule = Record<string, unknown>;
 const handlers: Record<string, RouteModule> = {};
 const ready = Promise.all(
   [
-    "@/app/v1/artifacts/[artifactId]/raw/route",
     "@/app/v1/uploads/presign/route",
     "@/app/v1/uploads/complete/route",
     "@/app/api/mcp/route",
@@ -61,7 +61,6 @@ const H = (spec: string, method: string): ((req: Request, ctx?: unknown) => Prom
     return fn(rq, ctx);
   };
 };
-const ARTIFACT_RAW_GET = H("@/app/v1/artifacts/[artifactId]/raw/route", "GET");
 const UPLOADS_PRESIGN_POST = H("@/app/v1/uploads/presign/route", "POST");
 const UPLOADS_COMPLETE_POST = H("@/app/v1/uploads/complete/route", "POST");
 const MCP_POST = H("@/app/api/mcp/route", "POST");
@@ -386,8 +385,17 @@ api.post("/v1/artifacts/:artifactId/share", async (c) => {
 api.get("/v1/artifacts/:artifactId/raw", async (c) => {
   const blocked = limitOr429(c, "read", LINK_READ_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  const ctx: RouteCtx<"artifactId"> = { params: Promise.resolve({ artifactId: c.req.param("artifactId") }) };
-  return ARTIFACT_RAW_GET(c.req.raw, ctx);
+  const artifact = await loadOwnArtifact(c.var.token!.userId, c.req.param("artifactId"));
+  if (!artifact) {
+    return Response.json(
+      { error: { code: "NOT_FOUND", message: "Artifact not found" } },
+      { status: 404 },
+    );
+  }
+  const stream = await getStorage().getStream(artifact.storageKey);
+  return new Response(stream, {
+    headers: shareHeaders(artifact.contentType, artifact.filename),
+  });
 });
 
 // ---- shares ----

@@ -286,4 +286,33 @@ describe("native Hono artifact creation", () => {
     });
     expect(missing.status).toBe(404);
   });
+
+  test("streams exact raw bytes only to the artifact owner", async () => {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([new Uint8Array(PNG_BYTES)], { type: "image/png" }),
+      "raw résumé.png",
+    );
+    const created = await api.request("/v1/artifacts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${otherUser.key}` },
+      body: form,
+    });
+    expect(created.status).toBe(201);
+    const artifactId = (await created.json()).artifact.artifactId;
+
+    const raw = await api.request(`/v1/artifacts/${artifactId}/raw`, {
+      headers: { authorization: `Bearer ${otherUser.key}` },
+    });
+    expect(raw.status).toBe(200);
+    expect(raw.headers.get("content-type")).toBe("image/png");
+    expect(raw.headers.get("content-disposition")).toContain("inline");
+    expect(Buffer.from(await raw.arrayBuffer())).toEqual(PNG_BYTES);
+
+    const foreign = await api.request(`/v1/artifacts/${artifactId}/raw`, {
+      headers: { authorization: `Bearer ${user.key}` },
+    });
+    expect(foreign.status).toBe(404);
+  });
 });
