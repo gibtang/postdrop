@@ -20,7 +20,7 @@ function resolveMongoDb(): string {
 export const MONGODB_MODULE_PATH = resolveMongoDb();
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PORT = 3111;
+const PORT = Number(process.env.POSTDROP_TEST_PORT ?? 3111);
 export const BASE_URL = `http://localhost:${PORT}`;
 
 const RUN_ID = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;

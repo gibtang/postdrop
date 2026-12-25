@@ -5,7 +5,7 @@
   "scripts": {
     "build": "pnpm -r build",
     "dev": "pnpm --filter @postdrop/web dev",
-    "test": "vitest run && vitest run --config vitest.unit.config.ts"
+    "test": "POSTDROP_TEST_PORT=31881 vitest run && vitest run --config vitest.unit.config.ts && HONO_TEST_PORT=31882 NEXT_TEST_PORT=31883 vitest run --config vitest.hono.config.mts"
   },
   "devDependencies": {
     "@types/node": "^20.17.0",
