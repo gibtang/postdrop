@@ -28,42 +28,9 @@ import { contentMatchesFormat, isRenderable, maxArtifactBytes, mimeForFilename }
 import { artifactKey, getStorage } from "@/lib/storage";
 import { checkRateLimit, CREATE_RATE_LIMIT_PER_MIN, LINK_READ_RATE_LIMIT_PER_MIN, LINK_WRITE_RATE_LIMIT_PER_MIN } from "@/lib/rate-limit";
 import { newId } from "@/lib/ids";
+import { handleMcpPost } from "@/lib/mcp-server";
+import { notifyErrorAfter } from "@/lib/error-notify";
 
-// Next route handlers: imported verbatim, executed as plain functions.
-// Handlers only use web-standard Request APIs (url/json/text/formData), and
-// their NextRequest annotations are type-only — a plain Request satisfies
-// them at runtime; `as never` bridges the annotation for tsc without
-// changing the contract.
-// tsx/esm interop puts each route module's handlers under `default`. Loaded
-// lazily (top-level await is unavailable in the CJS transform) and awaited by
-// the boot middleware, so no request reaches a handler before imports land.
-type RouteModule = Record<string, unknown>;
-const handlers: Record<string, RouteModule> = {};
-const ready = Promise.all(
-  [
-    "@/app/api/mcp/route",
-  ].map(async (spec) => {
-    const m = (await import(spec)) as Record<string, unknown>;
-    const mod = (m.default ?? m) as RouteModule;
-    handlers[spec] = mod;
-  }),
-);
-const H = (spec: string, method: string): ((req: Request, ctx?: unknown) => Promise<Response>) => {
-  const handler = () => {
-    const mod = handlers[spec];
-    const fn = (mod?.[method] ?? (mod?.default as RouteModule | undefined)?.[method]) as
-      | ((req: Request, ctx?: unknown) => Promise<Response>)
-      | undefined;
-    if (!fn) throw new Error(`handler missing: ${spec} ${method}`);
-    return fn;
-  };
-  return async (rq: Request, ctx?: unknown) => {
-    await ready;
-    const fn = handler();
-    return fn(rq, ctx);
-  };
-};
-const MCP_POST = H("@/app/api/mcp/route", "POST");
 type Vars = { token?: TokenDoc; userId?: string };
 
 const UPLOAD_KEY_PATTERN = /^artifacts\/(art_[0-9a-f]{32})\/([A-Za-z0-9._-]{1,200})$/;
@@ -690,14 +657,26 @@ api.get("/a/:token/raw", async (c) => {
 
 // ---- stateless MCP (JSON mode) ----
 api.post("/api/mcp", async (c) => {
-  const token = await requireToken(c.req.raw);
-  if (!token) {
-    return Response.json(
-      { error: { code: "UNAUTHORIZED", message: "A valid Postdrop API key is required" } },
-      { status: 401 },
-    );
+  const req = c.req.raw;
+  try {
+    await connectDb();
+    const token = await requireToken(req);
+    if (!token) {
+      return Response.json(
+        { error: { code: "UNAUTHORIZED", message: "A valid Postdrop API key is required" } },
+        { status: 401 },
+      );
+    }
+    return await handleMcpPost(req, token.userId);
+  } catch (error) {
+    notifyErrorAfter({
+      error,
+      source: "api/mcp",
+      status: 500,
+      details: { path: new URL(req.url).pathname, method: req.method },
+    });
+    return Response.json({ error: { code: "INTERNAL_ERROR" } }, { status: 500 });
   }
-  return MCP_POST(c.req.raw, { params: Promise.resolve({}) });
 });
 
 api.all("/api/mcp", (c) =>
