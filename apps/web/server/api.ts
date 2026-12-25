@@ -14,8 +14,8 @@
 import { Hono } from "hono";
 
 import { requireToken } from "@/lib/token-auth";
-import { ShareLink, User, type TokenDoc } from "@/lib/models";
-import { serializeShareLink } from "@/lib/api";
+import { Artifact, ShareLink, User, type TokenDoc } from "@/lib/models";
+import { serializeArtifact, serializeShareLink } from "@/lib/api";
 import { recordEvent } from "@/lib/events";
 import { checkRateLimit, CREATE_RATE_LIMIT_PER_MIN, LINK_READ_RATE_LIMIT_PER_MIN, LINK_WRITE_RATE_LIMIT_PER_MIN } from "@/lib/rate-limit";
 
@@ -60,7 +60,6 @@ const H = (spec: string, method: string): ((req: Request, ctx?: unknown) => Prom
     return fn(rq, ctx);
   };
 };
-const ARTIFACTS_GET = H("@/app/v1/artifacts/route", "GET");
 const ARTIFACTS_POST = H("@/app/v1/artifacts/route", "POST");
 const ARTIFACT_GET = H("@/app/v1/artifacts/[artifactId]/route", "GET");
 const ARTIFACT_PATCH = H("@/app/v1/artifacts/[artifactId]/route", "PATCH");
@@ -118,7 +117,64 @@ function limitOr429(
 api.get("/v1/artifacts", async (c) => {
   const blocked = limitOr429(c, "list", LINK_READ_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  return ARTIFACTS_GET(c.req.raw);
+
+  const url = new URL(c.req.raw.url);
+  const limitRaw = Number.parseInt(url.searchParams.get("limit") ?? "", 10);
+  const limit = Number.isInteger(limitRaw) ? Math.min(Math.max(limitRaw, 1), 200) : 50;
+  const cursorParam = url.searchParams.get("cursor");
+  let cursorFilter: Record<string, unknown> = {};
+  if (cursorParam !== null && cursorParam !== "") {
+    let parsed: { c?: unknown; i?: unknown };
+    try {
+      parsed = JSON.parse(Buffer.from(cursorParam, "base64").toString("utf8")) as {
+        c?: unknown;
+        i?: unknown;
+      };
+    } catch {
+      return Response.json(
+        { error: { code: "BAD_REQUEST", message: "Invalid cursor" } },
+        { status: 400 },
+      );
+    }
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      typeof parsed.c !== "string" ||
+      typeof parsed.i !== "string" ||
+      Number.isNaN(Date.parse(parsed.c))
+    ) {
+      return Response.json(
+        { error: { code: "BAD_REQUEST", message: "Invalid cursor" } },
+        { status: 400 },
+      );
+    }
+    const createdAt = new Date(parsed.c);
+    cursorFilter = {
+      $or: [
+        { createdAt: { $lt: createdAt } },
+        { createdAt, artifactId: { $lt: parsed.i } },
+      ],
+    };
+  }
+
+  const docs = await Artifact.find({ userId: c.var.token!.userId, ...cursorFilter })
+    .sort({ createdAt: -1, artifactId: -1 })
+    .limit(limit + 1);
+  const hasMore = docs.length > limit;
+  const page = hasMore ? docs.slice(0, limit) : docs;
+  const nextCursor = hasMore
+    ? Buffer.from(
+        JSON.stringify({
+          c: page[page.length - 1].createdAt.toISOString(),
+          i: page[page.length - 1].artifactId,
+        }),
+      ).toString("base64")
+    : null;
+
+  return Response.json({
+    items: page.map(serializeArtifact),
+    nextCursor,
+  });
 });
 
 api.post("/v1/artifacts", async (c) => {

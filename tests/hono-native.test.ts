@@ -78,3 +78,52 @@ describe("native Hono share routes", () => {
     expect(revoked.revokedAt).toBeTruthy();
   });
 });
+
+describe("native Hono artifact listing", () => {
+  test("paginates newest first, scopes by owner, and rejects invalid cursors", async () => {
+    const prefix = `artifact-${RUN}`;
+    const now = Date.now();
+    for (const [suffix, owner, age] of [
+      ["old", user.userId, 3000],
+      ["middle", user.userId, 2000],
+      ["new", user.userId, 1000],
+      ["foreign", otherUser.userId, 500],
+    ] as const) {
+      const createdAt = new Date(now - age);
+      await collection("artifacts").insertOne({
+        artifactId: `${prefix}-${suffix}`,
+        userId: owner,
+        filename: `${suffix}.txt`,
+        contentType: "text/plain",
+        size: 1,
+        createdAt,
+        updatedAt: createdAt,
+      });
+    }
+
+    const headers = { authorization: `Bearer ${user.key}` };
+    const first = await api.request("/v1/artifacts?limit=2", { headers });
+    expect(first.status).toBe(200);
+    const firstPage = await first.json();
+    expect(firstPage.items.map((item: { artifactId: string }) => item.artifactId)).toEqual([
+      `${prefix}-new`,
+      `${prefix}-middle`,
+    ]);
+    expect(firstPage.nextCursor).toEqual(expect.any(String));
+
+    const secondUrl = new URL("http://localhost/v1/artifacts");
+    secondUrl.searchParams.set("limit", "2");
+    secondUrl.searchParams.set("cursor", firstPage.nextCursor);
+    const second = await api.request(secondUrl, { headers });
+    expect(second.status).toBe(200);
+    const secondPage = await second.json();
+    expect(secondPage.items.map((item: { artifactId: string }) => item.artifactId)).toEqual([
+      `${prefix}-old`,
+    ]);
+    expect(secondPage.nextCursor).toBeNull();
+
+    const invalid = await api.request("/v1/artifacts?cursor=invalid", { headers });
+    expect(invalid.status).toBe(400);
+    expect((await invalid.json()).error.code).toBe("BAD_REQUEST");
+  });
+});
