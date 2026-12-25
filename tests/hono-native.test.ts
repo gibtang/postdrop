@@ -92,6 +92,60 @@ describe("native Hono share routes", () => {
     const revoked = (await afterDelete.json()).items.find((item: { linkId: string }) => item.linkId === linkId);
     expect(revoked.revokedAt).toBeTruthy();
   });
+
+  test("creates owner-scoped share links and validates optional expiry", async () => {
+    const artifactId = `hono-share-${RUN}`;
+    const now = new Date();
+    await collection("artifacts").insertOne({
+      artifactId,
+      userId: otherUser.userId,
+      filename: "share.txt",
+      contentType: "text/plain",
+      size: 1,
+      storageKey: `${otherUser.userId}/${artifactId}`,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const post = (key: string, body?: string) =>
+      api.request(`/v1/artifacts/${artifactId}/share`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${key}`,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body }),
+      });
+
+    const foreign = await post(user.key, "{}");
+    expect(foreign.status).toBe(404);
+
+    const malformed = await post(otherUser.key, "{");
+    expect(malformed.status).toBe(400);
+    expect((await malformed.json()).error.message).toBe("Request body must be JSON");
+
+    const nonString = await post(otherUser.key, JSON.stringify({ expiresAt: 123 }));
+    expect(nonString.status).toBe(400);
+
+    const invalidDate = await post(otherUser.key, JSON.stringify({ expiresAt: "not-a-date" }));
+    expect(invalidDate.status).toBe(400);
+
+    const pastDate = await post(
+      otherUser.key,
+      JSON.stringify({ expiresAt: new Date(Date.now() - 60_000).toISOString() }),
+    );
+    expect(pastDate.status).toBe(400);
+
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const created = await post(otherUser.key, JSON.stringify({ expiresAt }));
+    expect(created.status).toBe(201);
+    const link = (await created.json()).shareLink;
+    expect(link.linkId).toBeTruthy();
+    expect(link.url).toContain("/a/");
+    expect(link.expiresAt).toBe(expiresAt);
+    const storedLink = await collection("share_links").findOne({ linkId: link.linkId });
+    expect(storedLink?.artifactId).toBe(artifactId);
+  });
 });
 
 describe("native Hono artifact listing", () => {

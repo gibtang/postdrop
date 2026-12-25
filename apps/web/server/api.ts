@@ -10,6 +10,7 @@ import { Hono } from "hono";
 
 import { requireToken } from "@/lib/token-auth";
 import { Artifact, ShareLink, User, type TokenDoc } from "@/lib/models";
+import { c32hex } from "@/lib/ids";
 import {
   checkQuota,
   checkUploadFormat,
@@ -35,7 +36,6 @@ const handlers: Record<string, RouteModule> = {};
 const ready = Promise.all(
   [
     "@/app/v1/artifacts/[artifactId]/raw/route",
-    "@/app/v1/artifacts/[artifactId]/share/route",
     "@/app/v1/uploads/presign/route",
     "@/app/v1/uploads/complete/route",
     "@/app/api/mcp/route",
@@ -61,7 +61,6 @@ const H = (spec: string, method: string): ((req: Request, ctx?: unknown) => Prom
     return fn(rq, ctx);
   };
 };
-const ARTIFACT_SHARE_POST = H("@/app/v1/artifacts/[artifactId]/share/route", "POST");
 const ARTIFACT_RAW_GET = H("@/app/v1/artifacts/[artifactId]/raw/route", "GET");
 const UPLOADS_PRESIGN_POST = H("@/app/v1/uploads/presign/route", "POST");
 const UPLOADS_COMPLETE_POST = H("@/app/v1/uploads/complete/route", "POST");
@@ -324,8 +323,64 @@ api.delete("/v1/artifacts/:artifactId", async (c) => {
 api.post("/v1/artifacts/:artifactId/share", async (c) => {
   const blocked = limitOr429(c, "write", LINK_WRITE_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  const ctx: RouteCtx<"artifactId"> = { params: Promise.resolve({ artifactId: c.req.param("artifactId") }) };
-  return ARTIFACT_SHARE_POST(c.req.raw, ctx);
+  const token = c.var.token!;
+  const artifactId = c.req.param("artifactId");
+  const artifact = await loadOwnArtifact(token.userId, artifactId);
+  if (!artifact) {
+    return Response.json(
+      { error: { code: "NOT_FOUND", message: "Artifact not found" } },
+      { status: 404 },
+    );
+  }
+
+  let body: unknown = {};
+  try {
+    const text = await c.req.raw.text();
+    body = text === "" ? {} : JSON.parse(text) as unknown;
+  } catch {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "Request body must be JSON" } },
+      { status: 400 },
+    );
+  }
+
+  let expiresAt: Date | null = null;
+  const rawExpiresAt =
+    typeof body === "object" && body !== null && "expiresAt" in body
+      ? body.expiresAt
+      : undefined;
+  if (rawExpiresAt !== undefined && rawExpiresAt !== null) {
+    const raw = rawExpiresAt;
+    if (typeof raw !== "string") {
+      return Response.json(
+        { error: { code: "BAD_REQUEST", message: "expiresAt must be an ISO timestamp string" } },
+        { status: 400 },
+      );
+    }
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) {
+      return Response.json(
+        { error: { code: "BAD_REQUEST", message: "expiresAt must be an ISO timestamp string" } },
+        { status: 400 },
+      );
+    }
+    if (parsed.getTime() <= Date.now()) {
+      return Response.json(
+        { error: { code: "BAD_REQUEST", message: "expiresAt must be in the future" } },
+        { status: 400 },
+      );
+    }
+    expiresAt = parsed;
+  }
+
+  const link = await ShareLink.create({
+    linkToken: c32hex(),
+    artifactId,
+    userId: token.userId,
+    expiresAt,
+  });
+  recordEvent({ type: "share_created", userId: token.userId, data: { linkId: link.linkId, artifactId } });
+  return Response.json({ shareLink: serializeShareLink(link) }, { status: 201 });
 });
 
 api.get("/v1/artifacts/:artifactId/raw", async (c) => {
