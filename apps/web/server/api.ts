@@ -74,6 +74,8 @@ const UPLOADS_PRESIGN_POST = H("@/app/v1/uploads/presign/route", "POST");
 const UPLOADS_COMPLETE_POST = H("@/app/v1/uploads/complete/route", "POST");
 const ME_GET = H("@/app/v1/me/route", "GET");
 const MCP_POST = H("@/app/api/mcp/route", "POST");
+const MCP_GET = H("@/app/api/mcp/route", "GET");
+const MCP_DELETE = H("@/app/api/mcp/route", "DELETE");
 const A_RAW_GET = H("@/app/a/[token]/raw/route", "GET");
 
 type RouteCtx<P extends string> = { params: Promise<{ [K in P]: string }> };
@@ -232,6 +234,17 @@ api.post("/api/mcp", async (c) => {
     );
   }
   return MCP_POST(c.req.raw, { params: Promise.resolve({}) });
+});
+
+api.all("/api/mcp", async (c) => {
+  const method = c.req.method;
+  const ctx = { params: Promise.resolve({}) };
+  if (method === "GET") return MCP_GET(c.req.raw, ctx);
+  if (method === "DELETE") return MCP_DELETE(c.req.raw, ctx);
+  return Response.json(
+    { error: { code: "METHOD_NOT_ALLOWED", message: `${method} is not supported in stateless mode` } },
+    { status: 405 },
+  );
 });
 
 // ---- Next-origin proxy (slice 1 only) ----
