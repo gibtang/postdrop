@@ -24,12 +24,13 @@ COPY apps/web/package.json apps/web/
 RUN pnpm install --frozen-lockfile --filter @postdrop/web --prod
 COPY --from=build /app/apps/web/node_modules ./apps/web/node_modules
 COPY apps/web/server ./apps/web/server
+COPY tests/shims/server-only.ts ./tests/shims/server-only.ts
 COPY apps/web/app ./apps/web/app
 COPY apps/web/lib ./apps/web/lib
 COPY apps/web/auth.ts apps/web/auth.config.ts ./apps/web/
 ENV NODE_ENV=production
 EXPOSE 3112
-CMD ["apps/web/node_modules/.bin/tsx", "apps/web/server/main.ts"]
+CMD ["apps/web/node_modules/.bin/tsx", "--tsconfig", "apps/web/tsconfig.json", "apps/web/server/main.ts"]
 
 FROM node:20-alpine
 WORKDIR /app
