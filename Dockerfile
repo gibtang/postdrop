@@ -15,6 +15,22 @@ ENV NEXT_PUBLIC_POSTHOG_KEY=$NEXT_PUBLIC_POSTHOG_KEY \
     GA_MEASUREMENT_ID=$GA_MEASUREMENT_ID
 RUN pnpm --filter @postdrop/web build
 
+# Hono API stage (slice 1): server + compiled deps, no Next runtime.
+FROM node:20-alpine AS hono
+WORKDIR /app
+RUN corepack enable
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY apps/web/package.json apps/web/
+RUN pnpm install --frozen-lockfile --filter @postdrop/web --prod
+COPY --from=build /app/apps/web/node_modules ./apps/web/node_modules
+COPY apps/web/server ./apps/web/server
+COPY apps/web/app ./apps/web/app
+COPY apps/web/lib ./apps/web/lib
+COPY apps/web/auth.ts apps/web/auth.config.ts ./apps/web/
+ENV NODE_ENV=production
+EXPOSE 3112
+CMD ["node", "--import", "tsx", "apps/web/server/main.ts"]
+
 FROM node:20-alpine
 WORKDIR /app
 ENV NODE_ENV=production
