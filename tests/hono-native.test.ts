@@ -387,3 +387,49 @@ describe("native Hono presigned upload routes", () => {
     expect((await rejected.json()).error.code).toBe("UNSUPPORTED_FORMAT");
   });
 });
+
+describe("native Hono public raw delivery", () => {
+  test("serves shared bytes, download disposition, and single byte ranges", async () => {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([new Uint8Array(PNG_BYTES)], { type: "image/png" }),
+      "shared résumé.png",
+    );
+    const created = await api.request("/v1/artifacts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${user.key}` },
+      body: form,
+    });
+    expect(created.status).toBe(201);
+    const artifactId = (await created.json()).artifact.artifactId;
+
+    const share = await api.request(`/v1/artifacts/${artifactId}/share`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${user.key}` },
+    });
+    expect(share.status).toBe(201);
+    const link = (await share.json()).shareLink;
+    const rawPath = `${new URL(link.url).pathname}/raw`;
+
+    const range = await api.request(rawPath, { headers: { range: "bytes=1-3" } });
+    expect(range.status).toBe(206);
+    expect(range.headers.get("content-range")).toBe(`bytes 1-3/${PNG_BYTES.length}`);
+    expect(Buffer.from(await range.arrayBuffer())).toEqual(PNG_BYTES.subarray(1, 4));
+
+    const suffix = await api.request(rawPath, { headers: { range: "bytes=-3" } });
+    expect(suffix.status).toBe(206);
+    expect(Buffer.from(await suffix.arrayBuffer())).toEqual(PNG_BYTES.subarray(-3));
+
+    const unsatisfiable = await api.request(rawPath, { headers: { range: "bytes=999-" } });
+    expect(unsatisfiable.status).toBe(416);
+    expect(unsatisfiable.headers.get("content-range")).toBe(`bytes */${PNG_BYTES.length}`);
+
+    const download = await api.request(`${rawPath}?dl=1`);
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-disposition")).toContain("attachment");
+
+    const missing = await api.request("/a/not-a-share-token/raw");
+    expect(missing.status).toBe(404);
+  });
+});

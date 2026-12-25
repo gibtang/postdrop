@@ -9,6 +9,7 @@
 import { Hono } from "hono";
 
 import { requireToken } from "@/lib/token-auth";
+import { connectDb } from "@/lib/db";
 import { Artifact, ShareLink, User, type TokenDoc } from "@/lib/models";
 import { c32hex } from "@/lib/ids";
 import {
@@ -19,6 +20,7 @@ import {
   serializeArtifact,
   serializeShareLink,
   shareHeaders,
+  isShareLinkLive,
   toWebStream,
 } from "@/lib/api";
 import { recordEvent } from "@/lib/events";
@@ -40,7 +42,6 @@ const handlers: Record<string, RouteModule> = {};
 const ready = Promise.all(
   [
     "@/app/api/mcp/route",
-    "@/app/a/[token]/raw/route",
   ].map(async (spec) => {
     const m = (await import(spec)) as Record<string, unknown>;
     const mod = (m.default ?? m) as RouteModule;
@@ -65,9 +66,6 @@ const H = (spec: string, method: string): ((req: Request, ctx?: unknown) => Prom
 const MCP_POST = H("@/app/api/mcp/route", "POST");
 const MCP_GET = H("@/app/api/mcp/route", "GET");
 const MCP_DELETE = H("@/app/api/mcp/route", "DELETE");
-const A_RAW_GET = H("@/app/a/[token]/raw/route", "GET");
-
-type RouteCtx<P extends string> = { params: Promise<{ [K in P]: string }> };
 type Vars = { token?: TokenDoc; userId?: string };
 
 const UPLOAD_KEY_PATTERN = /^artifacts\/(art_[0-9a-f]{32})\/([A-Za-z0-9._-]{1,200})$/;
@@ -634,28 +632,65 @@ api.get("/v1/me", async (c) => {
   });
 });
 
-// ---- stateless MCP (JSON mode) ----
-
-// NOTE: public viewer pages (/a/<token>, /s/<token>) remain on Next for slice 1.
-// Only their RAW delivery moves to Hono here (plain Response, no React).
+// ---- public raw viewer delivery ----
 
 api.get("/a/:token/raw", async (c) => {
-  const ctx = { params: Promise.resolve({ token: c.req.param("token") }) };
-  const incoming = new URL(c.req.raw.url);
-  // The incumbent raw handler reads req.nextUrl.searchParams (NextRequest-only)
-  // and does brand-sensitive header access, so forward through a Proxy that
-  // overrides nextUrl while keeping the live Request receiver.
-  const raw = c.req.raw;
-  const nextReq = new Proxy(raw, {
-    get(target, prop) {
-      if (prop === "nextUrl") return incoming;
-      const value = target[prop as keyof Request];
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-  return A_RAW_GET(nextReq as never, ctx);
+  await connectDb();
+  const link = await ShareLink.findOne({ linkToken: c.req.param("token") });
+  if (!link || !isShareLinkLive(link)) {
+    return Response.json(
+      { error: { code: "NOT_FOUND", message: "This link does not exist or is no longer available" } },
+      { status: 404 },
+    );
+  }
+  const artifact = await Artifact.findOne({ artifactId: link.artifactId });
+  if (!artifact) {
+    return Response.json(
+      { error: { code: "NOT_FOUND", message: "This link does not exist or is no longer available" } },
+      { status: 404 },
+    );
+  }
+
+  const disposition = new URL(c.req.raw.url).searchParams.get("dl") === "1" ? "attachment" : "inline";
+  const headers = shareHeaders(artifact.contentType, artifact.filename, disposition);
+  const size = artifact.size;
+  const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(c.req.raw.headers.get("range") ?? "");
+  if (rangeMatch && (rangeMatch[1] !== "" || rangeMatch[2] !== "")) {
+    let start = rangeMatch[1] === "" ? null : Number.parseInt(rangeMatch[1], 10);
+    let end = rangeMatch[2] === "" ? null : Number.parseInt(rangeMatch[2], 10);
+    if (start === null) {
+      const suffix = end ?? 0;
+      if (suffix === 0) {
+        return new Response(null, {
+          status: 416,
+          headers: { "Content-Range": `bytes */${size}` },
+        });
+      }
+      start = Math.max(0, size - suffix);
+      end = size - 1;
+    } else {
+      end = end === null ? size - 1 : Math.min(end, size - 1);
+    }
+    if (start >= size || (end ?? 0) < start) {
+      return new Response(null, {
+        status: 416,
+        headers: { "Content-Range": `bytes */${size}` },
+      });
+    }
+    const body = await getStorage().getRange(artifact.storageKey, start, end ?? size - 1);
+    if (body) {
+      headers.set("Content-Range", `bytes ${start}-${end ?? size - 1}/${size}`);
+      headers.set("Content-Length", String((end ?? size - 1) - start + 1));
+      return new Response(body, { status: 206, headers });
+    }
+  }
+
+  const stream = await getStorage().getStream(artifact.storageKey);
+  headers.set("Content-Length", String(size));
+  return new Response(stream, { headers });
 });
 
+// ---- stateless MCP (JSON mode) ----
 api.post("/api/mcp", async (c) => {
   const token = await requireToken(c.req.raw);
   if (!token) {
@@ -678,9 +713,9 @@ api.all("/api/mcp", async (c) => {
   );
 });
 
-// ---- Next-origin proxy (slice 1 only) ----
+// ---- Next-origin proxy for remaining routes ----
 // The React dashboard, viewer pages (/a/<token>, /s/*), marketing and auth
-// remain on the Next runtime during slice 1. The parity server proxies those
+// still use Next. The parity server proxies those
 // routes to the Next side-port so the unchanged acceptance suite (which uses a
 // single BASE) covers both runtimes exactly as Traefik will in production.
 const NEXT_ORIGIN = process.env.NEXT_INTERNAL_ORIGIN ?? "http://localhost:3011";
