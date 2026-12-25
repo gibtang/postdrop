@@ -18,6 +18,9 @@
     "paths": {
       "@/*": [
         "./*"
+      ],
+      "server-only": [
+        "../../tests/shims/server-only.ts"
       ]
     },
     "isolatedModules": true,

@@ -1,0 +1,273 @@
+/**
+ * Hono V1 API + stateless MCP for Postdrop.
+ *
+ * Slice 1 of the OpenNext → Hono port (plan: opennext-to-hono-migration-plans.md
+ * → postdrop). Delegates to the *existing* Next route handlers, which contain
+ * the entire incumbent HTTP contract (validation, error envelopes, headers,
+ * Mongo updates, rate limits). NextResponse.json extends Response, so Hono
+ * can return those responses directly — the framework swap changes routing
+ * and the server, not the contract.
+ *
+ * Runtimes: Node (VPS primary) and Workers (retired fallback). Handlers use
+ * web-standard Request/Response only. Dashboard stays on Next until slice 2.
+ */
+import { Hono } from "hono";
+
+import { requireToken } from "@/lib/token-auth";
+import type { TokenDoc } from "@/lib/models";
+import { checkRateLimit, CREATE_RATE_LIMIT_PER_MIN, LINK_READ_RATE_LIMIT_PER_MIN, LINK_WRITE_RATE_LIMIT_PER_MIN } from "@/lib/rate-limit";
+
+// Next route handlers: imported verbatim, executed as plain functions.
+// Handlers only use web-standard Request APIs (url/json/text/formData), and
+// their NextRequest annotations are type-only — a plain Request satisfies
+// them at runtime; `as never` bridges the annotation for tsc without
+// changing the contract.
+// tsx/esm interop puts each route module's handlers under `default`. Loaded
+// lazily (top-level await is unavailable in the CJS transform) and awaited by
+// the boot middleware, so no request reaches a handler before imports land.
+type RouteModule = Record<string, unknown>;
+const handlers: Record<string, RouteModule> = {};
+const ready = Promise.all(
+  [
+    "@/app/v1/artifacts/route",
+    "@/app/v1/artifacts/[artifactId]/route",
+    "@/app/v1/artifacts/[artifactId]/raw/route",
+    "@/app/v1/artifacts/[artifactId]/share/route",
+    "@/app/v1/share/route",
+    "@/app/v1/share/[linkId]/route",
+    "@/app/v1/uploads/presign/route",
+    "@/app/v1/uploads/complete/route",
+    "@/app/v1/me/route",
+    "@/app/api/mcp/route",
+    "@/app/a/[token]/raw/route",
+  ].map(async (spec) => {
+    const m = (await import(spec)) as Record<string, unknown>;
+    const mod = (m.default ?? m) as RouteModule;
+    handlers[spec] = mod;
+  }),
+);
+const H = (spec: string, method: string): ((req: Request, ctx?: unknown) => Promise<Response>) => {
+  const handler = () => {
+    const mod = handlers[spec];
+    const fn = (mod?.[method] ?? (mod?.default as RouteModule | undefined)?.[method]) as
+      | ((req: Request, ctx?: unknown) => Promise<Response>)
+      | undefined;
+    if (!fn) throw new Error(`handler missing: ${spec} ${method}`);
+    return fn;
+  };
+  return async (rq: Request, ctx?: unknown) => {
+    await ready;
+    const fn = handler();
+    return fn(rq, ctx);
+  };
+};
+const ARTIFACTS_GET = H("@/app/v1/artifacts/route", "GET");
+const ARTIFACTS_POST = H("@/app/v1/artifacts/route", "POST");
+const ARTIFACT_GET = H("@/app/v1/artifacts/[artifactId]/route", "GET");
+const ARTIFACT_PATCH = H("@/app/v1/artifacts/[artifactId]/route", "PATCH");
+const ARTIFACT_DELETE = H("@/app/v1/artifacts/[artifactId]/route", "DELETE");
+const ARTIFACT_SHARE_POST = H("@/app/v1/artifacts/[artifactId]/share/route", "POST");
+const ARTIFACT_RAW_GET = H("@/app/v1/artifacts/[artifactId]/raw/route", "GET");
+const SHARE_LIST_GET = H("@/app/v1/share/route", "GET");
+const SHARE_DELETE = H("@/app/v1/share/[linkId]/route", "DELETE");
+const UPLOADS_PRESIGN_POST = H("@/app/v1/uploads/presign/route", "POST");
+const UPLOADS_COMPLETE_POST = H("@/app/v1/uploads/complete/route", "POST");
+const ME_GET = H("@/app/v1/me/route", "GET");
+const MCP_POST = H("@/app/api/mcp/route", "POST");
+const A_RAW_GET = H("@/app/a/[token]/raw/route", "GET");
+
+type RouteCtx<P extends string> = { params: Promise<{ [K in P]: string }> };
+type Vars = { token?: TokenDoc; userId?: string };
+
+export const api = new Hono<{ Variables: Vars }>();
+
+api.use("/v1/*", authenticate);
+api.use("/api/mcp", authenticate);
+
+async function authenticate(
+  c: {
+    req: { raw: Request };
+    set: (key: "token" | "userId", value: unknown) => void;
+  },
+  next: () => Promise<void>,
+): Promise<Response | void> {
+  // Routes call connectDb() themselves; no eager connection here.
+  const token = await requireToken(c.req.raw);
+  if (!token) {
+    return Response.json(
+      { error: { code: "UNAUTHORIZED", message: "A valid Postdrop API key is required" } },
+      { status: 401 },
+    );
+  }
+  c.set("token", token);
+  c.set("userId", token.userId);
+  await next();
+}
+
+function limitOr429(
+  c: { var: Vars },
+  scope: string,
+  limit: number,
+): Response | null {
+  if (checkRateLimit(`${scope}:${c.var.token!.keyHash}`, limit, 60_000)) return null;
+  return Response.json(
+    { error: { code: "TOO_MANY_REQUESTS", message: "Rate limit exceeded; retry later" } },
+    { status: 429 },
+  );
+}
+
+// ---- artifacts ----
+
+api.get("/v1/artifacts", async (c) => {
+  const blocked = limitOr429(c, "list", LINK_READ_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  return ARTIFACTS_GET(c.req.raw);
+});
+
+api.post("/v1/artifacts", async (c) => {
+  const blocked = limitOr429(c, "create", CREATE_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  return ARTIFACTS_POST(c.req.raw);
+});
+
+api.get("/v1/artifacts/:artifactId", async (c) => {
+  const blocked = limitOr429(c, "read", LINK_READ_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  const ctx: RouteCtx<"artifactId"> = { params: Promise.resolve({ artifactId: c.req.param("artifactId") }) };
+  return ARTIFACT_GET(c.req.raw, ctx);
+});
+
+api.patch("/v1/artifacts/:artifactId", async (c) => {
+  const blocked = limitOr429(c, "write", LINK_WRITE_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  const ctx: RouteCtx<"artifactId"> = { params: Promise.resolve({ artifactId: c.req.param("artifactId") }) };
+  return ARTIFACT_PATCH(c.req.raw, ctx);
+});
+
+api.delete("/v1/artifacts/:artifactId", async (c) => {
+  const blocked = limitOr429(c, "write", LINK_WRITE_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  const ctx: RouteCtx<"artifactId"> = { params: Promise.resolve({ artifactId: c.req.param("artifactId") }) };
+  return ARTIFACT_DELETE(c.req.raw, ctx);
+});
+
+api.post("/v1/artifacts/:artifactId/share", async (c) => {
+  const blocked = limitOr429(c, "write", LINK_WRITE_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  const ctx: RouteCtx<"artifactId"> = { params: Promise.resolve({ artifactId: c.req.param("artifactId") }) };
+  return ARTIFACT_SHARE_POST(c.req.raw, ctx);
+});
+
+api.get("/v1/artifacts/:artifactId/raw", async (c) => {
+  const blocked = limitOr429(c, "read", LINK_READ_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  const ctx: RouteCtx<"artifactId"> = { params: Promise.resolve({ artifactId: c.req.param("artifactId") }) };
+  return ARTIFACT_RAW_GET(c.req.raw, ctx);
+});
+
+// ---- shares ----
+
+api.get("/v1/share", async (c) => {
+  const blocked = limitOr429(c, "read", LINK_READ_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  return SHARE_LIST_GET(c.req.raw);
+});
+
+api.delete("/v1/share/:linkId", async (c) => {
+  const blocked = limitOr429(c, "write", LINK_WRITE_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  const ctx: RouteCtx<"linkId"> = { params: Promise.resolve({ linkId: c.req.param("linkId") }) };
+  return SHARE_DELETE(c.req.raw, ctx);
+});
+
+// ---- uploads (presigned B2 flow) ----
+
+api.post("/v1/uploads/presign", async (c) => {
+  const blocked = limitOr429(c, "create", CREATE_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  return UPLOADS_PRESIGN_POST(c.req.raw);
+});
+
+api.post("/v1/uploads/complete", async (c) => {
+  const blocked = limitOr429(c, "create", CREATE_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  return UPLOADS_COMPLETE_POST(c.req.raw);
+});
+
+// ---- me ----
+
+api.get("/v1/me", async (c) => {
+  const blocked = limitOr429(c, "read", LINK_READ_RATE_LIMIT_PER_MIN);
+  if (blocked) return blocked;
+  return ME_GET(c.req.raw);
+});
+
+// ---- stateless MCP (JSON mode) ----
+
+// NOTE: public viewer pages (/a/<token>, /s/<token>) remain on Next for slice 1.
+// Only their RAW delivery moves to Hono here (plain Response, no React).
+
+api.get("/a/:token/raw", async (c) => {
+  const ctx = { params: Promise.resolve({ token: c.req.param("token") }) };
+  const incoming = new URL(c.req.raw.url);
+  // The incumbent raw handler reads req.nextUrl.searchParams (NextRequest-only)
+  // and does brand-sensitive header access, so forward through a Proxy that
+  // overrides nextUrl while keeping the live Request receiver.
+  const raw = c.req.raw;
+  const nextReq = new Proxy(raw, {
+    get(target, prop) {
+      if (prop === "nextUrl") return incoming;
+      const value = target[prop as keyof Request];
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return A_RAW_GET(nextReq as never, ctx);
+});
+
+api.post("/api/mcp", async (c) => {
+  const token = await requireToken(c.req.raw);
+  if (!token) {
+    return Response.json(
+      { error: { code: "UNAUTHORIZED", message: "A valid Postdrop API key is required" } },
+      { status: 401 },
+    );
+  }
+  return MCP_POST(c.req.raw, { params: Promise.resolve({}) });
+});
+
+// ---- Next-origin proxy (slice 1 only) ----
+// The React dashboard, viewer pages (/a/<token>, /s/*), marketing and auth
+// remain on the Next runtime during slice 1. The parity server proxies those
+// routes to the Next side-port so the unchanged acceptance suite (which uses a
+// single BASE) covers both runtimes exactly as Traefik will in production.
+const NEXT_ORIGIN = process.env.NEXT_INTERNAL_ORIGIN ?? "http://localhost:3011";
+
+api.all("*", async (c) => {
+  const incoming = new URL(c.req.raw.url);
+  const target = NEXT_ORIGIN + incoming.pathname + incoming.search;
+  const headers = new Headers(c.req.raw.headers);
+  headers.delete("connection");
+  headers.set("host", new URL(NEXT_ORIGIN).host);
+  try {
+    const hasBody = !["GET", "HEAD"].includes(c.req.raw.method);
+    const proxied = await fetch(target, {
+      method: c.req.raw.method,
+      headers,
+      body: hasBody ? c.req.raw.body : undefined,
+      ...(hasBody ? { duplex: "half" } : {}),
+    } as RequestInit);
+    const out = new Response(proxied.body, proxied);
+    return out;
+  } catch (err) {
+    console.log("proxy error:", target, err instanceof Error ? err.message : err);
+    return Response.json({ error: { code: "PROXY_ERROR" } }, { status: 502 });
+  }
+});
+
+api.onError((err, c) => {
+  console.log("api onError:", c.req.raw.url, err instanceof Error ? err.stack : String(err));
+  return c.json({ error: { code: "INTERNAL_ERROR", message: "Internal server error" } }, 500);
+});
+
+export default api;
+export type ApiType = typeof api;
