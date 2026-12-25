@@ -15,9 +15,11 @@ import {
   checkUploadFormat,
   createArtifactFromBytes,
   serializeArtifact,
+  toWebStream,
   serializeShareLink,
 } from "@/lib/api";
 import { recordEvent } from "@/lib/events";
+import { getStorage } from "@/lib/storage";
 import { checkRateLimit, CREATE_RATE_LIMIT_PER_MIN, LINK_READ_RATE_LIMIT_PER_MIN, LINK_WRITE_RATE_LIMIT_PER_MIN } from "@/lib/rate-limit";
 
 // Next route handlers: imported verbatim, executed as plain functions.
@@ -32,7 +34,6 @@ type RouteModule = Record<string, unknown>;
 const handlers: Record<string, RouteModule> = {};
 const ready = Promise.all(
   [
-    "@/app/v1/artifacts/[artifactId]/route",
     "@/app/v1/artifacts/[artifactId]/raw/route",
     "@/app/v1/artifacts/[artifactId]/share/route",
     "@/app/v1/uploads/presign/route",
@@ -60,9 +61,6 @@ const H = (spec: string, method: string): ((req: Request, ctx?: unknown) => Prom
     return fn(rq, ctx);
   };
 };
-const ARTIFACT_GET = H("@/app/v1/artifacts/[artifactId]/route", "GET");
-const ARTIFACT_PATCH = H("@/app/v1/artifacts/[artifactId]/route", "PATCH");
-const ARTIFACT_DELETE = H("@/app/v1/artifacts/[artifactId]/route", "DELETE");
 const ARTIFACT_SHARE_POST = H("@/app/v1/artifacts/[artifactId]/share/route", "POST");
 const ARTIFACT_RAW_GET = H("@/app/v1/artifacts/[artifactId]/raw/route", "GET");
 const UPLOADS_PRESIGN_POST = H("@/app/v1/uploads/presign/route", "POST");
@@ -224,25 +222,103 @@ api.post("/v1/artifacts", async (c) => {
   return Response.json({ artifact: serializeArtifact(result.artifact) }, { status: 201 });
 });
 
+async function loadOwnArtifact(userId: string, artifactId: string) {
+  return Artifact.findOne({ artifactId, userId });
+}
+
 api.get("/v1/artifacts/:artifactId", async (c) => {
   const blocked = limitOr429(c, "read", LINK_READ_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  const ctx: RouteCtx<"artifactId"> = { params: Promise.resolve({ artifactId: c.req.param("artifactId") }) };
-  return ARTIFACT_GET(c.req.raw, ctx);
+  const artifact = await loadOwnArtifact(c.var.token!.userId, c.req.param("artifactId"));
+  if (!artifact) {
+    return Response.json(
+      { error: { code: "NOT_FOUND", message: "Artifact not found" } },
+      { status: 404 },
+    );
+  }
+  const links = await ShareLink.find({ artifactId: artifact.artifactId }).sort({ createdAt: -1 });
+  return Response.json({
+    artifact: serializeArtifact(artifact),
+    shareLinks: links.map(serializeShareLink),
+  });
 });
 
 api.patch("/v1/artifacts/:artifactId", async (c) => {
   const blocked = limitOr429(c, "write", LINK_WRITE_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  const ctx: RouteCtx<"artifactId"> = { params: Promise.resolve({ artifactId: c.req.param("artifactId") }) };
-  return ARTIFACT_PATCH(c.req.raw, ctx);
+  const token = c.var.token!;
+  const artifactId = c.req.param("artifactId");
+  const artifact = await loadOwnArtifact(token.userId, artifactId);
+  if (!artifact) {
+    return Response.json(
+      { error: { code: "NOT_FOUND", message: "Artifact not found" } },
+      { status: 404 },
+    );
+  }
+
+  let form: FormData;
+  try {
+    form = await c.req.raw.formData();
+  } catch {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "Expected multipart/form-data with a file field" } },
+      { status: 400 },
+    );
+  }
+  const file = form.get("file");
+  if (!(file instanceof File)) {
+    return Response.json(
+      { error: { code: "BAD_REQUEST", message: "Missing file field" } },
+      { status: 400 },
+    );
+  }
+  const nameField = form.get("name");
+  const filename = typeof nameField === "string" && nameField !== "" ? nameField : file.name;
+  const format = checkUploadFormat(filename, file.size);
+  if (!format.ok) {
+    return Response.json({ error: { code: format.code, message: format.message } }, { status: format.status });
+  }
+  const quota = await checkQuota(token.userId, file.size - artifact.size);
+  if (!quota.ok) {
+    return Response.json({ error: { code: quota.code, message: quota.message } }, { status: quota.status });
+  }
+
+  const bytes = Buffer.from(await file.arrayBuffer());
+  await getStorage().putStream(artifact.storageKey, toWebStream(bytes), {
+    contentType: format.contentType,
+    contentLength: bytes.byteLength,
+  });
+  artifact.filename = filename;
+  artifact.contentType = format.contentType;
+  artifact.size = bytes.byteLength;
+  artifact.updatedAt = new Date();
+  await artifact.save();
+  recordEvent({
+    type: "artifact_edited",
+    userId: token.userId,
+    data: { artifactId, filename, size: bytes.byteLength },
+  });
+  return Response.json({ artifact: serializeArtifact(artifact) });
 });
 
 api.delete("/v1/artifacts/:artifactId", async (c) => {
   const blocked = limitOr429(c, "write", LINK_WRITE_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  const ctx: RouteCtx<"artifactId"> = { params: Promise.resolve({ artifactId: c.req.param("artifactId") }) };
-  return ARTIFACT_DELETE(c.req.raw, ctx);
+  const userId = c.var.token!.userId;
+  const artifactId = c.req.param("artifactId");
+  const artifact = await loadOwnArtifact(userId, artifactId);
+  if (!artifact) {
+    return Response.json(
+      { error: { code: "NOT_FOUND", message: "Artifact not found" } },
+      { status: 404 },
+    );
+  }
+
+  await getStorage().remove(artifact.storageKey);
+  await ShareLink.deleteMany({ artifactId: artifact.artifactId });
+  await artifact.deleteOne();
+  recordEvent({ type: "artifact_deleted", userId, data: { artifactId } });
+  return new Response(null, { status: 204 });
 });
 
 api.post("/v1/artifacts/:artifactId/share", async (c) => {

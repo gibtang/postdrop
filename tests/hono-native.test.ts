@@ -166,4 +166,70 @@ describe("native Hono artifact creation", () => {
     );
     expect(storedBytes).toEqual(PNG_BYTES);
   });
+
+  test("details, edits, and deletes an artifact without the Next sidecar", async () => {
+    const createForm = new FormData();
+    createForm.append(
+      "file",
+      new Blob([new Uint8Array(PNG_BYTES)], { type: "image/png" }),
+      "initial.png",
+    );
+    const created = await api.request("/v1/artifacts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${user.key}` },
+      body: createForm,
+    });
+    expect(created.status).toBe(201);
+    const createdBody = await created.json();
+    const artifactId = createdBody.artifact.artifactId;
+
+    const detail = await api.request(`/v1/artifacts/${artifactId}`, {
+      headers: { authorization: `Bearer ${user.key}` },
+    });
+    expect(detail.status).toBe(200);
+    expect((await detail.json()).shareLinks).toEqual([]);
+
+    const foreignDetail = await api.request(`/v1/artifacts/${artifactId}`, {
+      headers: { authorization: `Bearer ${otherUser.key}` },
+    });
+    expect(foreignDetail.status).toBe(404);
+
+    const replacement = Buffer.from("updated résumé → contents");
+    const updateForm = new FormData();
+    updateForm.append(
+      "file",
+      new Blob([new Uint8Array(replacement)], { type: "text/plain" }),
+      "updated.txt",
+    );
+    updateForm.append("name", "Résumé updated.txt");
+    const updated = await api.request(`/v1/artifacts/${artifactId}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${user.key}` },
+      body: updateForm,
+    });
+    expect(updated.status).toBe(200);
+    const updatedBody = await updated.json();
+    expect(updatedBody.artifact.filename).toBe("Résumé updated.txt");
+    expect(updatedBody.artifact.contentType).toBe("text/plain");
+    expect(updatedBody.artifact.size).toBe(replacement.length);
+
+    const storedArtifact = await Artifact.findOne({ artifactId });
+    expect(storedArtifact).not.toBeNull();
+    const storedBytes = Buffer.from(
+      await new Response(await getStorage().getStream(storedArtifact!.storageKey)).arrayBuffer(),
+    );
+    expect(storedBytes).toEqual(replacement);
+
+    const deleted = await api.request(`/v1/artifacts/${artifactId}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${user.key}` },
+    });
+    expect(deleted.status).toBe(204);
+    expect(await getStorage().head(storedArtifact!.storageKey)).toBeNull();
+
+    const missing = await api.request(`/v1/artifacts/${artifactId}`, {
+      headers: { authorization: `Bearer ${user.key}` },
+    });
+    expect(missing.status).toBe(404);
+  });
 });
