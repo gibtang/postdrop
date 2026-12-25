@@ -64,8 +64,6 @@ const H = (spec: string, method: string): ((req: Request, ctx?: unknown) => Prom
   };
 };
 const MCP_POST = H("@/app/api/mcp/route", "POST");
-const MCP_GET = H("@/app/api/mcp/route", "GET");
-const MCP_DELETE = H("@/app/api/mcp/route", "DELETE");
 type Vars = { token?: TokenDoc; userId?: string };
 
 const UPLOAD_KEY_PATTERN = /^artifacts\/(art_[0-9a-f]{32})\/([A-Za-z0-9._-]{1,200})$/;
@@ -702,16 +700,17 @@ api.post("/api/mcp", async (c) => {
   return MCP_POST(c.req.raw, { params: Promise.resolve({}) });
 });
 
-api.all("/api/mcp", async (c) => {
-  const method = c.req.method;
-  const ctx = { params: Promise.resolve({}) };
-  if (method === "GET") return MCP_GET(c.req.raw, ctx);
-  if (method === "DELETE") return MCP_DELETE(c.req.raw, ctx);
-  return Response.json(
-    { error: { code: "METHOD_NOT_ALLOWED", message: `${method} is not supported in stateless mode` } },
+api.all("/api/mcp", (c) =>
+  Response.json(
+    {
+      error: {
+        code: "METHOD_NOT_ALLOWED",
+        message: `${c.req.method} is not supported in stateless mode`,
+      },
+    },
     { status: 405 },
-  );
-});
+  ),
+);
 
 // ---- Next-origin proxy for remaining routes ----
 // The React dashboard, viewer pages (/a/<token>, /s/*), marketing and auth
