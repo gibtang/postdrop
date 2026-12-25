@@ -14,7 +14,7 @@
 import { Hono } from "hono";
 
 import { requireToken } from "@/lib/token-auth";
-import type { TokenDoc } from "@/lib/models";
+import { User, type TokenDoc } from "@/lib/models";
 import { checkRateLimit, CREATE_RATE_LIMIT_PER_MIN, LINK_READ_RATE_LIMIT_PER_MIN, LINK_WRITE_RATE_LIMIT_PER_MIN } from "@/lib/rate-limit";
 
 // Next route handlers: imported verbatim, executed as plain functions.
@@ -37,7 +37,6 @@ const ready = Promise.all(
     "@/app/v1/share/[linkId]/route",
     "@/app/v1/uploads/presign/route",
     "@/app/v1/uploads/complete/route",
-    "@/app/v1/me/route",
     "@/app/api/mcp/route",
     "@/app/a/[token]/raw/route",
   ].map(async (spec) => {
@@ -72,7 +71,6 @@ const SHARE_LIST_GET = H("@/app/v1/share/route", "GET");
 const SHARE_DELETE = H("@/app/v1/share/[linkId]/route", "DELETE");
 const UPLOADS_PRESIGN_POST = H("@/app/v1/uploads/presign/route", "POST");
 const UPLOADS_COMPLETE_POST = H("@/app/v1/uploads/complete/route", "POST");
-const ME_GET = H("@/app/v1/me/route", "GET");
 const MCP_POST = H("@/app/api/mcp/route", "POST");
 const MCP_GET = H("@/app/api/mcp/route", "GET");
 const MCP_DELETE = H("@/app/api/mcp/route", "DELETE");
@@ -200,7 +198,18 @@ api.post("/v1/uploads/complete", async (c) => {
 api.get("/v1/me", async (c) => {
   const blocked = limitOr429(c, "read", LINK_READ_RATE_LIMIT_PER_MIN);
   if (blocked) return blocked;
-  return ME_GET(c.req.raw);
+  const user = await User.findOne({ _id: c.var.token!.userId });
+  if (!user) {
+    return Response.json(
+      { error: { code: "UNAUTHORIZED", message: "User for this API key no longer exists" } },
+      { status: 401 },
+    );
+  }
+  return Response.json({
+    userId: String(user._id),
+    email: user.email,
+    name: user.name ?? "",
+  });
 });
 
 // ---- stateless MCP (JSON mode) ----
