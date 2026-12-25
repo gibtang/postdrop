@@ -433,3 +433,32 @@ describe("native Hono public raw delivery", () => {
     expect(missing.status).toBe(404);
   });
 });
+describe("native Hono one-time paste", () => {
+  test("concurrent reads burn the ciphertext exactly once", async () => {
+    const ciphertext = Buffer.from("sensitive text").toString("base64");
+    const created = await api.request("/api/pastes", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.42" },
+      body: JSON.stringify({
+        kind: "text",
+        iv: "AAAAAAAAAAAAAAAAAAAAAA==",
+        ciphertext,
+        ttlHours: 24,
+      }),
+    });
+    expect(created.status).toBe(200);
+    const { token } = (await created.json()) as { token: string };
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+
+    const [first, second] = await Promise.all([
+      api.request(`/api/pastes/${token}`),
+      api.request(`/api/pastes/${token}`),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([200, 410]);
+
+    const contentResponse = first.status === 200 ? first : second;
+    const goneResponse = first.status === 410 ? first : second;
+    expect((await contentResponse.json()).ciphertext).toBe(ciphertext);
+    expect((await goneResponse.json()).gone).toBe(true);
+  });
+});

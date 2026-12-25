@@ -13,6 +13,7 @@ import { connectDb } from "@/lib/db";
 import { Artifact, ShareLink, User, type TokenDoc } from "@/lib/models";
 import { c32hex } from "@/lib/ids";
 import {
+  apiError,
   checkQuota,
   checkUploadFormat,
   createArtifactFromBytes,
@@ -28,12 +29,58 @@ import { contentMatchesFormat, isRenderable, maxArtifactBytes, mimeForFilename }
 import { artifactKey, getStorage } from "@/lib/storage";
 import { checkRateLimit, CREATE_RATE_LIMIT_PER_MIN, LINK_READ_RATE_LIMIT_PER_MIN, LINK_WRITE_RATE_LIMIT_PER_MIN } from "@/lib/rate-limit";
 import { newId } from "@/lib/ids";
+import { createPaste, fetchAndBurnPaste, MAX_CIPHERTEXT_BYTES, MAX_FILE_BYTES } from "@/lib/pastes";
+import { sha256Hex } from "@/lib/crypto";
 import { handleMcpPost } from "@/lib/mcp-server";
 import { notifyErrorAfter } from "@/lib/error-notify";
 
 type Vars = { token?: TokenDoc; userId?: string };
 
 const UPLOAD_KEY_PATTERN = /^artifacts\/(art_[0-9a-f]{32})\/([A-Za-z0-9._-]{1,200})$/;
+const PASTE_WINDOW_MS = 10 * 60 * 1000;
+const PASTE_WINDOW_LIMIT = 10;
+const recentPasteCreates = new Map<string, number[]>();
+
+function pasteRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const hits = (recentPasteCreates.get(ip) ?? []).filter((time) => now - time < PASTE_WINDOW_MS);
+  if (hits.length >= PASTE_WINDOW_LIMIT) return true;
+  hits.push(now);
+  recentPasteCreates.set(ip, hits);
+  if (recentPasteCreates.size > 5000) {
+    for (const [key, times] of recentPasteCreates) {
+      if (times.every((time) => now - time >= PASTE_WINDOW_MS)) recentPasteCreates.delete(key);
+    }
+  }
+  return false;
+}
+
+function pasteClientIp(request: Request): string {
+  return (
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    request.headers.get("x-real-ip") ||
+    "unknown"
+  );
+}
+
+function sanitizePasteFilename(raw: string): string {
+  const base = raw.split(/[/\\]/).pop() ?? "";
+  const clean = base.replace(/[\u0000-\u001f<>:"|?*]/g, "").trim();
+  return (clean || "file").slice(0, 200);
+}
+
+function decodePasteBase64(value: unknown): Buffer | null {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_CIPHERTEXT_BYTES * 2) {
+    return null;
+  }
+  try {
+    const bytes = Buffer.from(value, "base64");
+    if (bytes.length === 0 || bytes.length > MAX_CIPHERTEXT_BYTES) return null;
+    return bytes;
+  } catch {
+    return null;
+  }
+}
 
 export const api = new Hono<{ Variables: Vars }>();
 
@@ -653,6 +700,129 @@ api.get("/a/:token/raw", async (c) => {
   const stream = await getStorage().getStream(artifact.storageKey);
   headers.set("Content-Length", String(size));
   return new Response(stream, { headers });
+});
+
+// ---- one-time paste API ----
+
+api.post("/api/pastes", async (c) => {
+  const req = c.req.raw;
+  if (pasteRateLimited(pasteClientIp(req))) {
+    return apiError(429, "RATE_LIMITED", "Too many secrets created. Try again later.");
+  }
+
+  try {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return apiError(400, "BAD_JSON");
+    }
+    const fields: Record<string, unknown> =
+      typeof body === "object" && body !== null && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : {};
+    const field = (name: string): unknown => fields[name];
+
+    const rawKind = field("kind");
+    const kind = rawKind === "file" ? "file" : rawKind === "text" ? "text" : null;
+    if (!kind) return apiError(400, "BAD_KIND", "kind must be 'text' or 'file'");
+
+    const ciphertext = decodePasteBase64(field("ciphertext"));
+    if (!ciphertext) {
+      return apiError(
+        400,
+        "BAD_CIPHERTEXT",
+        `ciphertext must be base64, 1–${MAX_CIPHERTEXT_BYTES} bytes`,
+      );
+    }
+
+    const iv = field("iv");
+    if (typeof iv !== "string" || iv.length === 0 || iv.length > 64) {
+      return apiError(400, "BAD_IV");
+    }
+
+    const ttlHours = field("ttlHours");
+    if (
+      typeof ttlHours !== "number" ||
+      !Number.isInteger(ttlHours) ||
+      ttlHours < 1 ||
+      ttlHours > 720
+    ) {
+      return apiError(400, "BAD_TTL", "ttlHours must be an integer between 1 and 720");
+    }
+
+    let filename: string | null = null;
+    let mimeType: string | null = null;
+    let sizeBytes: number;
+    if (kind === "file") {
+      const rawFilename = field("filename");
+      if (typeof rawFilename !== "string" || rawFilename.trim().length === 0) {
+        return apiError(400, "BAD_FILENAME", "filename is required for file secrets");
+      }
+      filename = sanitizePasteFilename(rawFilename);
+      const rawMimeType = field("mimeType");
+      mimeType = typeof rawMimeType === "string" ? rawMimeType.slice(0, 100) : null;
+      const rawSize = field("sizeBytes");
+      sizeBytes =
+        typeof rawSize === "number" && Number.isInteger(rawSize) && rawSize > 0
+          ? Math.min(rawSize, MAX_FILE_BYTES)
+          : ciphertext.length;
+    } else {
+      sizeBytes = Math.max(0, ciphertext.length - 16);
+    }
+
+    await connectDb();
+    const created = await createPaste({
+      kind,
+      iv,
+      ciphertext,
+      ttlHours,
+      filename,
+      mimeType,
+      sizeBytes,
+    });
+    return Response.json({ token: created.token, expiresAt: created.expiresAt.toISOString() });
+  } catch (error) {
+    notifyErrorAfter({
+      error,
+      source: "api/pastes",
+      status: 500,
+      details: { path: new URL(req.url).pathname, method: req.method },
+    });
+    return apiError(500, "INTERNAL_ERROR");
+  }
+});
+
+api.get("/api/pastes/:token", async (c) => {
+  const req = c.req.raw;
+  const token = c.req.param("token");
+  if (!/^[0-9a-f]{64}$/.test(token)) return apiError(404, "NOT_FOUND");
+
+  try {
+    await connectDb();
+    const result = await fetchAndBurnPaste(sha256Hex(token));
+    if (result.outcome === "missing") return apiError(404, "NOT_FOUND");
+    if (result.outcome !== "content") {
+      return Response.json({ gone: true, reason: result.outcome }, { status: 410 });
+    }
+    return Response.json({
+      kind: result.paste.kind,
+      filename: result.paste.filename,
+      mimeType: result.paste.mimeType,
+      sizeBytes: result.paste.sizeBytes,
+      iv: result.paste.iv,
+      ciphertext: result.paste.ciphertextB64,
+      expiresAt: result.paste.expiresAt,
+    });
+  } catch (error) {
+    notifyErrorAfter({
+      error,
+      source: "api/pastes/[token]",
+      status: 500,
+      details: { path: new URL(req.url).pathname, method: req.method },
+    });
+    return apiError(500, "INTERNAL_ERROR");
+  }
 });
 
 // ---- stateless MCP (JSON mode) ----
