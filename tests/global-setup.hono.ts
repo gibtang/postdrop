@@ -10,14 +10,14 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
-// /tmp is a small tmpfs on the CI runner; mongod fasserts on quota. Use a
-// workspace-local directory for mongod + storage instead.
-const suiteTmp = path.join(repoRoot, ".suite-tmp");
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MongoMemoryServer } from "mongodb-memory-server";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// /tmp is a small tmpfs on the CI runner; mongod fasserts on quota. Use a
+// workspace-local directory for mongod + storage instead.
+const suiteTmp = path.join(repoRoot, ".suite-tmp");
 const PORT = 3111;
 const NEXT_INTERNAL_ORIGIN = "http://localhost:3011";
 export const BASE_URL = `http://localhost:${PORT}`;
