@@ -19,6 +19,15 @@ const nextConfig = {
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
+  async redirects() {
+    return [
+      // The pre-pivot product served link pages under /l; the pivot moved
+      // viewers to /a/[token] and /l now 404s (GSC issue: flagged /l/).
+      // Retire the whole subtree with a permanent redirect to the homepage.
+      { source: "/l", destination: "/", permanent: true },
+      { source: "/l/:path*", destination: "/", permanent: true },
+    ];
+  },
 };
 
 // Tolerates missing env at build time: no SENTRY_AUTH_TOKEN in CI, so source
