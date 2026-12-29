@@ -15,8 +15,9 @@ import { fileURLToPath } from "node:url";
 import { MongoMemoryServer } from "mongodb-memory-server";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PORT = 3111;
-const NEXT_INTERNAL_ORIGIN = "http://localhost:3011";
+const PORT = Number(process.env.HONO_TEST_PORT ?? 3111);
+const NEXT_PORT = Number(process.env.NEXT_TEST_PORT ?? 3011);
+const NEXT_INTERNAL_ORIGIN = `http://localhost:${NEXT_PORT}`;
 export const BASE_URL = `http://localhost:${PORT}`;
 const RUN_ID = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 export const MAX_ARTIFACT_BYTES = 4096;
@@ -83,7 +84,7 @@ const serverEnv: NodeJS.ProcessEnv = {
   proc.stderr.on("data", (d: Buffer) => logs.push(d.toString()));
   const nextProc = spawn(
     process.execPath,
-    [path.join("node_modules", "next", "dist", "bin", "next"), "start", "-p", "3011"],
+    [path.join("node_modules", "next", "dist", "bin", "next"), "start", "-p", String(NEXT_PORT)],
     { cwd: path.join(repoRoot, "apps", "web"), env: serverEnv, stdio: ["ignore", "pipe", "pipe"] },
   );
   const nextLogs: string[] = [];
