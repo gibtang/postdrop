@@ -255,7 +255,9 @@ describe("mcp route (stateless, JSON mode)", () => {
     expect(res.status).toBe(401);
   });
   test("unsupported methods retain the incumbent 405 contract", async () => {
-    const res = await fetch(`${BASE}/api/mcp`, { method: "GET" });
-    expect(res.status).toBe(405);
+    for (const method of ["GET", "DELETE", "PUT", "PATCH"]) {
+      const res = await fetch(`${BASE}/api/mcp`, { method });
+      expect(res.status, `${method} /api/mcp`).toBe(405);
+    }
   });
 });
