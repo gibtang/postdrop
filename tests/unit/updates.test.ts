@@ -2,12 +2,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import ChangelogPage from "../../apps/web/app/changelog/page";
+import UpdatesPage from "../../apps/web/app/updates/page";
 import {
-  changelogEntries,
-  groupChangelogByMonth,
-  type ChangelogEntry,
-} from "../../apps/web/lib/changelog";
+  updatesEntries,
+  groupUpdatesByMonth,
+  type UpdateEntry,
+} from "../../apps/web/lib/updates";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 // Conventional-commit style tokens ("feat:", "fix(scope)", "#123") must never
@@ -15,37 +15,37 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const CONVENTIONAL_TOKEN =
   /^(feat|fix|chore|docs|ci|test|refactor|perf|build|style)(\(|!|:)|#\d+|\bmerge pull request\b/i;
 
-describe("changelog data integrity", () => {
+describe("updates data integrity", () => {
   it("has entries", () => {
-    expect(changelogEntries.length).toBeGreaterThan(0);
+    expect(updatesEntries.length).toBeGreaterThan(0);
   });
 
   it("uses valid ISO dates sorted newest-first", () => {
-    for (const entry of changelogEntries) {
+    for (const entry of updatesEntries) {
       expect(entry.date, entry.title).toMatch(ISO_DATE);
       expect(Number.isNaN(Date.parse(entry.date)), entry.title).toBe(false);
       expect(entry.date, entry.title).toBe(new Date(entry.date).toISOString().slice(0, 10));
     }
-    for (let i = 1; i < changelogEntries.length; i++) {
-      expect(Date.parse(changelogEntries[i].date), changelogEntries[i].title).toBeLessThanOrEqual(
-        Date.parse(changelogEntries[i - 1].date),
+    for (let i = 1; i < updatesEntries.length; i++) {
+      expect(Date.parse(updatesEntries[i].date), updatesEntries[i].title).toBeLessThanOrEqual(
+        Date.parse(updatesEntries[i - 1].date),
       );
     }
   });
 
   it("keeps titles short, plain, and free of commit-message tokens", () => {
-    for (const entry of changelogEntries) {
+    for (const entry of updatesEntries) {
       expect(entry.title.length, entry.title).toBeGreaterThan(0);
       expect(entry.title.length, entry.title).toBeLessThanOrEqual(70);
       expect(entry.title, entry.title).not.toMatch(CONVENTIONAL_TOKEN);
       expect(entry.summary.length, entry.title).toBeGreaterThan(20);
     }
-    const titles = changelogEntries.map((entry) => entry.title);
+    const titles = updatesEntries.map((entry) => entry.title);
     expect(new Set(titles).size).toBe(titles.length);
   });
 
   it("only links to site pages or https URLs", () => {
-    for (const entry of changelogEntries) {
+    for (const entry of updatesEntries) {
       for (const link of entry.links ?? []) {
         expect(link.label.length).toBeGreaterThan(0);
         expect(link.href).toMatch(/^(\/|https:\/\/)/);
@@ -54,14 +54,14 @@ describe("changelog data integrity", () => {
   });
 
   it("documents the odd-filename fix in the mandated wording", () => {
-    expect(changelogEntries.some((entry) => entry.title.startsWith("Files with unusual names")))
+    expect(updatesEntries.some((entry) => entry.title.startsWith("Files with unusual names")))
       .toBe(true);
   });
 });
 
-describe("groupChangelogByMonth", () => {
+describe("groupUpdatesByMonth", () => {
   it("buckets entries into labelled months, newest month first", () => {
-    const groups = groupChangelogByMonth(changelogEntries);
+    const groups = groupUpdatesByMonth(updatesEntries);
     expect(groups[0].label).toBe("November 2026");
     expect(groups.map((group) => group.label)).toEqual([
       "November 2026",
@@ -77,20 +77,20 @@ describe("groupChangelogByMonth", () => {
   });
 
   it("groups a synthetic list without reordering entries", () => {
-    const entries: ChangelogEntry[] = [
+    const entries: UpdateEntry[] = [
       { date: "2027-01-02", title: "Second", summary: "Later entry in the same month." },
       { date: "2027-01-01", title: "First", summary: "Earlier entry in the same month." },
       { date: "2026-12-31", title: "Older", summary: "Entry from the previous month." },
     ];
-    const groups = groupChangelogByMonth(entries);
+    const groups = groupUpdatesByMonth(entries);
     expect(groups.map((group) => group.label)).toEqual(["January 2027", "December 2026"]);
     expect(groups[0].entries.map((entry) => entry.title)).toEqual(["Second", "First"]);
     expect(groups[1].entries.map((entry) => entry.title)).toEqual(["Older"]);
   });
 });
 
-describe("changelog page render", () => {
-  const html = renderToStaticMarkup(createElement(ChangelogPage));
+describe("updates page render", () => {
+  const html = renderToStaticMarkup(createElement(UpdatesPage));
 
   it("renders the page heading and intro", () => {
     expect(html).toContain("What’s new at Postdrop");

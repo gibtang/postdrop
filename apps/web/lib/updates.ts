@@ -1,19 +1,19 @@
 /**
- * Public changelog data for the /changelog page.
+ * Public updates data for the /updates page.
  *
  * Writing rules (owner-mandated):
  * - Layman language for everyday users: plain sentences only.
  * - No commit messages, no PR/issue numbers, no tech jargon.
  */
 
-export type ChangelogLink = {
+export type UpdateLink = {
   /** Short link text shown under the entry. */
   label: string;
   /** Path on this site, e.g. "/login" or "/s". */
   href: string;
 };
 
-export type ChangelogEntry = {
+export type UpdateEntry = {
   /** ISO date (YYYY-MM-DD) the change became visible on the site. Newest entry first overall. */
   date: string;
   /** Plain-language headline, at most 70 characters. */
@@ -21,7 +21,7 @@ export type ChangelogEntry = {
   /** One or two plain sentences: what changed for people using the site. */
   summary: string;
   /** Site pages affected by (or related to) this change. */
-  links?: ChangelogLink[];
+  links?: UpdateLink[];
 };
 
 const MONTH_NAMES = [
@@ -40,7 +40,7 @@ const MONTH_NAMES = [
 ] as const;
 
 /** Newest first. Dates are the day a change went live, taken from the release history. */
-export const changelogEntries: ChangelogEntry[] = [
+export const updatesEntries: UpdateEntry[] = [
   {
     date: "2026-11-12",
     title: "Videos and audio in shared links now start playing right away",
@@ -164,10 +164,10 @@ export const changelogEntries: ChangelogEntry[] = [
   },
 ];
 
-export type ChangelogMonthGroup = {
+export type UpdateMonthGroup = {
   /** Human-readable month heading, e.g. "November 2026". */
   label: string;
-  entries: ChangelogEntry[];
+  entries: UpdateEntry[];
 };
 
 /**
@@ -175,10 +175,10 @@ export type ChangelogMonthGroup = {
  * the entries' order within each month. Deterministic (no locale/timezone
  * dependence) so server and client render identical headings.
  */
-export function groupChangelogByMonth(
-  entries: ChangelogEntry[] = changelogEntries,
-): ChangelogMonthGroup[] {
-  const groups: ChangelogMonthGroup[] = [];
+export function groupUpdatesByMonth(
+  entries: UpdateEntry[] = updatesEntries,
+): UpdateMonthGroup[] {
+  const groups: UpdateMonthGroup[] = [];
   for (const entry of entries) {
     const year = Number(entry.date.slice(0, 4));
     const month = Number(entry.date.slice(5, 7));

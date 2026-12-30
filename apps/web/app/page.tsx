@@ -86,6 +86,9 @@ export default function Home() {
             >
               Docs
             </a>
+            <Link href="/updates" className="hidden transition hover:text-[#635bff] sm:inline">
+              Updates
+            </Link>
             <Link
               href="/login"
               className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#17172d] px-4 text-sm font-semibold text-white transition hover:bg-[#302f51]"
@@ -226,7 +229,7 @@ export default function Home() {
             <Link href="/terms" className="transition hover:text-[#635bff]">
               Terms
             </Link>
-            <Link href="/changelog" className="transition hover:text-[#635bff]">
+            <Link href="/updates" className="transition hover:text-[#635bff]">
               What’s new
             </Link>
             <Link href="/login" className="transition hover:text-[#635bff]">

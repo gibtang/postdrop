@@ -1,14 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { changelogEntries, groupChangelogByMonth } from "../../lib/changelog";
+import { updatesEntries, groupUpdatesByMonth } from "../../lib/updates";
 
 export const metadata: Metadata = {
-  title: "What’s New at Postdrop — Changelog",
+  title: "What’s New at Postdrop — Updates",
   description:
     "What’s new at Postdrop: the latest features, improvements, and fixes for sharing your agent’s work — newest first.",
   keywords: [
-    "Postdrop changelog",
+    "Postdrop updates",
     "Postdrop updates",
     "what’s new at Postdrop",
     "Postdrop new features",
@@ -23,8 +23,8 @@ export const metadata: Metadata = {
   },
 };
 
-export default function ChangelogPage() {
-  const groups = groupChangelogByMonth(changelogEntries);
+export default function UpdatesPage() {
+  const groups = groupUpdatesByMonth(updatesEntries);
 
   return (
     <main className="mx-auto min-h-screen max-w-3xl px-5 py-14 text-[#25253d] sm:px-8">
