@@ -9,17 +9,27 @@ import { applyUrlOverride } from "../lib/analytics-optout";
  * Privacy-hydrated product analytics (PostHog). Anonymous by design:
  * autocapture off, person profiles off, pageviews carry origin+pathname only
  * (no query strings or fragments — share-link and paste tokens must never
- * reach a third party). No-ops when NEXT_PUBLIC_POSTHOG_KEY is unset.
+ * reach a third party). No-ops when no key is available.
+ *
+ * The key/host come from the layout's render-time env (runtime for
+ * revalidated/dynamic pages) so a build without NEXT_PUBLIC_POSTHOG_KEY still
+ * initializes PostHog once the server renders with the value (issue #47).
  */
-export function Analytics(): null {
+export function Analytics({
+  posthogKey,
+  posthogHost,
+}: {
+  posthogKey?: string;
+  posthogHost?: string;
+}): null {
   const pathname = usePathname();
 
   useEffect(() => {
-    const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
+    const key = posthogKey ?? process.env.NEXT_PUBLIC_POSTHOG_KEY;
     if (!key || typeof window === "undefined") return;
     if (applyUrlOverride()) return; // owner opt-out armed: no PostHog init
     posthog.init(key, {
-      api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com",
+      api_host: posthogHost || process.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com",
       autocapture: false,
       capture_pageview: false,
       capture_pageleave: false,
@@ -43,7 +53,8 @@ export function Analytics(): null {
   }, []);
 
   useEffect(() => {
-    if (!process.env.NEXT_PUBLIC_POSTHOG_KEY || typeof window === "undefined") return;
+    const key = posthogKey ?? process.env.NEXT_PUBLIC_POSTHOG_KEY;
+    if (!key || typeof window === "undefined") return;
     if (applyUrlOverride()) return; // re-checked per SPA navigation
     posthog.capture("$pageview", {
       $current_url: window.location.origin + pathname,

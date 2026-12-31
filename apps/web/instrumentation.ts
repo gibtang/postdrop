@@ -1,4 +1,7 @@
 import { createReporter } from "@simple-alerts/nextjs";
+// Static import: pure module, safe in both node and edge runtimes (unlike the
+// sentry configs below, which are runtime-conditional).
+import { checkAnalyticsEnv } from "./lib/analytics-env";
 
 // Simple Alerts server-error reporter: no-op unless ALERTS_* env vars set.
 const alertsOnRequestError =
@@ -19,6 +22,17 @@ export async function register() {
     // set SWEEPER_DISABLED=1 there.
     const { startSweeper } = await import("./lib/sweeper");
     startSweeper();
+    // Missing analytics env must be loud, never silent (issue #47). Pages
+    // re-render with runtime env on their next revalidation, but only if the
+    // running server actually carries the values.
+    if (process.env.NODE_ENV === "production") {
+      for (const issue of checkAnalyticsEnv(process.env)) {
+        console.error(
+          `[postdrop:analytics] ${issue.envVar} is not set — ${issue.impact}. ` +
+            "Set it in the deploy environment (see .env.example); prerendered pages pick it up on their next revalidation.",
+        );
+      }
+    }
   }
   if (process.env.NEXT_RUNTIME === "edge") {
     await import("./sentry.edge.config");
