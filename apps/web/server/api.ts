@@ -1024,7 +1024,17 @@ api.all("*", async (c) => {
       body: hasBody ? c.req.raw.body : undefined,
       ...(hasBody ? { duplex: "half" } : {}),
     } as RequestInit);
-    const out = new Response(proxied.body, proxied);
+    // undici's fetch already decoded the upstream body but keeps the original
+    // content-encoding/content-length headers; forwarding them makes every
+    // gzip-capable client fail with "incorrect header check" (issue #47 CI).
+    const outHeaders = new Headers(proxied.headers);
+    outHeaders.delete("content-encoding");
+    outHeaders.delete("content-length");
+    const out = new Response(proxied.body, {
+      status: proxied.status,
+      statusText: proxied.statusText,
+      headers: outHeaders,
+    });
     return out;
   } catch (err) {
     console.log("proxy error:", target, err instanceof Error ? err.message : err);
