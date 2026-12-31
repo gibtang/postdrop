@@ -4,6 +4,29 @@
 // `next start`).
 import { withSentryConfig } from "@sentry/nextjs/config";
 
+// Analytics identifiers are read at render time (apps/web/app/layout.tsx). A
+// build without them still ships — pages re-render with runtime env on their
+// next ISR revalidation — but say it loudly so deploys notice (issue #47).
+// Build phase only: `next start` re-evaluates this config and the startup
+// check in instrumentation.ts already logs there with runtime wording.
+// argv check because `next build` loads this config before NEXT_PHASE is set.
+const invokedForBuild =
+  process.argv[2] === "build" || process.env.NEXT_PHASE === "phase-production-build";
+if (invokedForBuild) {
+  for (const [name, impact] of [
+    ["GA_MEASUREMENT_ID", "GA4 pageviews"],
+    ["NEXT_PUBLIC_POSTHOG_KEY", "PostHog product analytics"],
+  ]) {
+    if (!process.env[name]) {
+      console.warn(
+        `[postdrop:analytics] ${name} is not set at build time — ${impact} will be absent from ` +
+          "prerendered HTML until the first runtime revalidation (300s). " +
+          "Production deploys should pass analytics vars as build args (scripts/deploy-vps.sh).",
+      );
+    }
+  }
+}
+
 /** @type {import('next').NextConfig} */
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },

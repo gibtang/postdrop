@@ -8,6 +8,14 @@ import "./globals.css";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 
+// Prerender and runtime must agree on analytics env (issue #47): the GA loader
+// below and the PostHog props are read at render time, and revalidation
+// re-renders this layout in the running server — so a build that ran without
+// the values self-heals within `revalidate` seconds instead of serving
+// analytics-less HTML forever. Dynamic routes (auth, dashboard, artifact
+// views) render per request and ignore this.
+export const revalidate = 300;
+
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.BASE_URL ?? "https://thepostdrop.dev"),
   title: "Postdrop",
@@ -26,7 +34,10 @@ export default function RootLayout({
       <body className="min-h-screen">
         {children}
         <Toaster position="top-right" richColors />
-        <Analytics />
+        <Analytics
+          posthogKey={process.env.NEXT_PUBLIC_POSTHOG_KEY}
+          posthogHost={process.env.NEXT_PUBLIC_POSTHOG_HOST}
+        />
         {gaId && (
           // Owner opt-out loader: injects GA + config only when not opted out;
           // an armed visit emits zero GA requests (sets ga-disable-<id>).

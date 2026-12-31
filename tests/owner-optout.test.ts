@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import { BASE } from "./helpers";
 import {
   OPTOUT_PARAM,
   OPTOUT_STORAGE_KEY,
@@ -220,7 +221,7 @@ describe("ownerAnalyticsLoaderScript", () => {
       "utf8",
     );
     const loaderIdx = layout.indexOf("ownerAnalyticsLoaderScript(gaId)");
-    const analyticsIdx = layout.indexOf("<Analytics />");
+    const analyticsIdx = layout.indexOf("<Analytics");
     expect(loaderIdx).toBeGreaterThan(-1);
     expect(analyticsIdx).toBeGreaterThan(-1);
     // No static gtag script tags remain: injection is conditional client-side.
@@ -229,5 +230,45 @@ describe("ownerAnalyticsLoaderScript", () => {
     expect(script).toContain(GA_DISABLE_FLAG);
     expect(script).toContain(OPTOUT_STORAGE_KEY);
     expect(script).toContain(OPTOUT_PARAM);
+    // Issue #47: the root layout revalidates so prerendered pages re-render
+    // with runtime env instead of serving build-time analytics forever.
+    expect(layout).toContain("export const revalidate = 300");
+  });
+});
+
+describe("analytics in served HTML", () => {
+  const gaId = process.env.GA_MEASUREMENT_ID;
+  const maybeIt = gaId ? it : it.skip; // skipped where the build truly has no id
+  const manifestPath = path.join(__dirname, "../apps/web/.next/prerender-manifest.json");
+
+  maybeIt(
+    "prerendered homepage HTML carries the owner loader script and the measurement id",
+    async () => {
+      const res = await fetch(`${BASE}/`);
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      // In the response itself, not only after client-side work (issue #47).
+      expect(html).toContain(`ga-disable-${gaId}`);
+      expect(html).toContain(`googletagmanager.com/gtag/js?id=${gaId}`);
+    },
+  );
+
+  maybeIt("dynamic /login HTML carries the loader too", async () => {
+    const res = await fetch(`${BASE}/login`);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain(`ga-disable-${gaId}`);
+    expect(html).toContain(`googletagmanager.com/gtag/js?id=${gaId}`);
+  });
+
+  it.skipIf(
+    !fs.existsSync(manifestPath),
+  )("public routes revalidate so prerendered HTML picks up runtime env", () => {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+      routes: Record<string, { initialRevalidateSeconds?: number | false }>;
+    };
+    for (const route of ["/", "/privacy", "/terms", "/updates"]) {
+      expect(manifest.routes[route]?.initialRevalidateSeconds, route).toBe(300);
+    }
   });
 });

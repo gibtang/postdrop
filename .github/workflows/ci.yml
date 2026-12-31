@@ -31,6 +31,15 @@ jobs:
 
       - name: Build (test setup for next start)
         run: pnpm build
+        env:
+          # Public analytics ids, baked at build like a prod deploy (issue #47).
+          # The served-HTML analytics assertions in tests/owner-optout.test.ts
+          # skip when these are unset.
+          GA_MEASUREMENT_ID: G-M0YZL8SPXX
+          NEXT_PUBLIC_POSTHOG_KEY: phc-test-placeholder
 
       - name: Test
         run: pnpm test
+        env:
+          GA_MEASUREMENT_ID: G-M0YZL8SPXX
+          NEXT_PUBLIC_POSTHOG_KEY: phc-test-placeholder

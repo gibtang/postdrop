@@ -5,9 +5,6 @@ set -euo pipefail
 BASE=/home/ubuntu/postdrop
 cd "$BASE"
 
-echo "== building image"
-docker build -t postdrop-web:local src
-
 echo "== secrets"
 if [ ! -f secrets.env ]; then
   MONGO_PW=$(openssl rand -hex 16)
@@ -21,8 +18,21 @@ GOOGLE_CLIENT_SECRET=
 EOF
   chmod 600 secrets.env
 fi
+# Source BEFORE the image build: the analytics ids are baked into prerendered
+# HTML at build time, so the build needs them exactly like the runtime does.
+# Issue #47: the 2026-12-30 deploy built without them and the homepage served
+# with no GA4 (and no PostHog key in the client bundle) until runtime
+# revalidation healed it.
+set -a
 source secrets.env
 source secrets-b2.env
+set +a
+
+echo "== building image"
+docker build -t postdrop-web:local src \
+  --build-arg NEXT_PUBLIC_POSTHOG_KEY="${NEXT_PUBLIC_POSTHOG_KEY:-}" \
+  --build-arg NEXT_PUBLIC_POSTHOG_HOST="${NEXT_PUBLIC_POSTHOG_HOST:-}" \
+  --build-arg GA_MEASUREMENT_ID="${GA_MEASUREMENT_ID:-}"
 
 echo "== compose file"
 cat > docker-compose.yml <<EOF
